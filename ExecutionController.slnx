@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Contracts/Contracts.csproj" />
+    <Project Path="src/ExecutionController/ExecutionController.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ExecutionController.Tests/ExecutionController.Tests.csproj" />
+  </Folder>
+</Solution>
