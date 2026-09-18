@@ -1,0 +1,114 @@
+# GitLab CI pipeline for execution-controller (backend-api/docs/architecture/deployment.md is
+# the binding spec, shared across all three repos). CI (lint/build/test/coverage) runs on every
+# push, so problems surface immediately. CD (package) only builds+pushes a Docker image when a
+# semver Git tag (vX.Y.Z) is pushed - AND still requires a manual click in the GitLab UI even
+# then, so tagging a commit never silently publishes an image on its own. This is a deliberate
+# two-factor gate against flooding the Container Registry: you need both the right tag AND a
+# human pressing play. It never touches the deployment server or any production data.
+
+stages:
+  - lint
+  - build
+  - test
+  - coverage
+  - package
+
+variables:
+  DOTNET_SDK_IMAGE: mcr.microsoft.com/dotnet/sdk:10.0
+  IMAGE_NAME: ${CI_REGISTRY}/cost-aware-workload-scheduling-system/execution-controller
+
+lint:
+  stage: lint
+  image: ${DOTNET_SDK_IMAGE}
+  script:
+    # No .sln in this repo (three standalone .csproj) - `dotnet format` only checks the project
+    # it's given, not the projects it references, so each one is listed explicitly. No
+    # .editorconfig exists yet, so this uses .NET's built-in style defaults - if this job fails on
+    # existing code the first time it runs, fix formatting locally with `dotnet format <project>`
+    # (drop --verify-no-changes) once, rather than loosening the check.
+    - dotnet format src/Contracts/Contracts.csproj --verify-no-changes --severity warn
+    - dotnet format src/ExecutionController/ExecutionController.csproj --verify-no-changes --severity warn
+    - dotnet format tests/ExecutionController.Tests/ExecutionController.Tests.csproj --verify-no-changes --severity warn
+
+build:
+  stage: build
+  image: ${DOTNET_SDK_IMAGE}
+  script:
+    # ExecutionController.Tests.csproj -> ExecutionController.csproj -> Contracts.csproj
+    # (vendored copy under src/Contracts) - building it builds all three.
+    - dotnet build tests/ExecutionController.Tests/ExecutionController.Tests.csproj -c Release
+
+test:
+  stage: test
+  image: ${DOTNET_SDK_IMAGE}
+  script:
+    - >
+      dotnet test tests/ExecutionController.Tests/ExecutionController.Tests.csproj -c Release
+      --collect:"XPlat Code Coverage"
+      --results-directory ./coverage-raw
+  artifacts:
+    paths:
+      - coverage-raw/
+    expire_in: 1 day
+
+coverage:
+  stage: coverage
+  image: ${DOTNET_SDK_IMAGE}
+  needs: ["test"]
+  script:
+    - dotnet tool install -g dotnet-reportgenerator-globaltool --version 5.4.6
+    - export PATH="$PATH:/root/.dotnet/tools"
+    # -classfilters excludes code where a test isn't meaningful, not code that's merely untested:
+    # the top-level Program class (DI/startup wiring, exercised by the app actually running rather
+    # than by a unit test) and compiler-generated source. Extend this list only for the same
+    # reason, not to silence a class that's merely inconvenient to test.
+    - >
+      reportgenerator
+      -reports:"coverage-raw/**/coverage.cobertura.xml"
+      -targetdir:"coverage-report"
+      -reporttypes:"Html;TextSummary;Cobertura"
+      "-classfilters:-Program;-*.Generated;-*RegexGenerator*"
+    - cat coverage-report/Summary.txt
+    - |
+      LINE_COVERAGE=$(grep -oP 'Line coverage:\s*\K[0-9.]+' coverage-report/Summary.txt)
+      echo "Line coverage: ${LINE_COVERAGE}% (required: 100%)"
+      if awk "BEGIN { exit !($LINE_COVERAGE < 100) }"; then
+        echo "FAILED: line coverage is ${LINE_COVERAGE}%, not 100%."
+        echo "See the 'coverage-report' artifact's index.html for exactly which lines are uncovered."
+        echo "If some of them are genuinely untestable (not just untested), extend -classfilters"
+        echo "above - don't lower this threshold instead."
+        exit 1
+      fi
+  # Parsed from reportgenerator's TextSummary output above - drives the coverage % shown on the
+  # project/MR badge in GitLab.
+  coverage: '/Line coverage:\s*\d+\.?\d*%/'
+  artifacts:
+    paths:
+      - coverage-report/
+    reports:
+      # Renders inline coverage highlighting on merge request diffs.
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage-report/Cobertura.xml
+    expire_in: 30 days
+
+package:
+  stage: package
+  image: docker:24.0.5-cli
+  services:
+    - docker:24.0.5-dind
+  variables:
+    DOCKER_HOST: tcp://docker:2376
+    DOCKER_TLS_CERTDIR: "/certs"
+    DOCKER_TLS_VERIFY: "1"
+    DOCKER_CERT_PATH: "$DOCKER_TLS_CERTDIR/client"
+  rules:
+    # Semver tags only (deployment.md) - AND manual, so pushing a tag stages the release without
+    # firing it. Ordinary commits to the default branch stop after `coverage` and never reach here.
+    - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/'
+      when: manual
+  script:
+    - VERSION="${CI_COMMIT_TAG#v}"
+    - echo "$CI_REGISTRY_PASSWORD" | docker login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" --password-stdin
+    - docker build -f Dockerfile -t "${IMAGE_NAME}:${VERSION}" .
+    - docker push "${IMAGE_NAME}:${VERSION}"
