@@ -151,32 +151,34 @@ public class DockerWorkloadExecutorAdditionalTests
     }
 
     [Fact]
-    public async Task PublicConstructor_UsesARealExecutionDatabaseProvisioner()
+    public async Task PublicConstructor_WiresARealExecutionDatabaseProvisioner()
     {
-        // Covers the DI-facing 3-arg constructor overload (the 4-arg one used by every other test in
-        // this project is `internal`, only reachable via InternalsVisibleTo) - it must wire up a real
-        // ExecutionDatabaseProvisioner rather than leaving that dependency null.
-        var containers = new FakeContainerOperations
-        {
-            OnInspect = id => new ContainerInspectResponse
-            {
-                ID = id,
-                NetworkSettings = new NetworkSettings
-                {
-                    Networks = new Dictionary<string, EndpointSettings> { ["bridge"] = new EndpointSettings { IPAddress = "172.17.0.2" } },
-                },
-            },
-        };
+        // Covers the DI-facing constructor overload (the internal 4-arg one used by every other test in
+        // this project is only reachable via InternalsVisibleTo) - it must wire up a real
+        // ExecutionDatabaseProvisioner rather than leaving that dependency null. A real provisioner talks
+        // to Postgres for real (Execution Database is now a schema/role in the System Database, not a
+        // spawned Docker container - 22/09/2026), which isn't available in a unit test, so this points it
+        // at a loopback address that refuses the connection immediately and checks the resulting failure
+        // is handled gracefully (Failed status, not an unobserved exception) - that still proves the
+        // dependency is really wired, not null (a null dependency would throw NullReferenceException
+        // instead of reaching a connection attempt at all).
+        var containers = new FakeContainerOperations();
+        var refusedPort = LoopbackWebSocketServer.GetFreeLoopbackPort();
         var sut = new DockerWorkloadExecutor(
             containers,
-            Options.Create(new DockerWorkloadExecutorOptions { ExecutionDatabasePostgresImage = "postgres:16" }),
+            Options.Create(new DockerWorkloadExecutorOptions()),
+            Options.Create(new ExecutionDatabaseProvisionerOptions
+            {
+                SystemDatabaseConnectionString =
+                    $"Host=127.0.0.1;Port={refusedPort};Database=CAWSS;Username=postgres;Password=x;Timeout=2",
+            }),
             NullLogger<DockerWorkloadExecutor>.Instance);
         var events = new List<StatusChangedEvent>();
         sut.StatusChanged += (_, e) => events.Add(e);
 
         var handle = await sut.StartAsync(NewStartCommand(Guid.NewGuid()), CancellationToken.None);
 
-        Assert.Contains(events, e => e.StatusCode == StatusCode.Running);
-        Assert.NotEqual(string.Empty, handle.ContainerId);
+        Assert.Contains(events, e => e.StatusCode == StatusCode.Failed);
+        Assert.Equal(string.Empty, handle.ContainerId);
     }
 }

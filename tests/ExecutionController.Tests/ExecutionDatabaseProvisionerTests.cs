@@ -1,73 +1,68 @@
-using Docker.DotNet.Models;
 using ExecutionController.Execution;
 using ExecutionController.Tests.Fakes;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
+using Npgsql;
 
 namespace ExecutionController.Tests;
 
 /// <summary>
-/// ExecutionDatabaseProvisioner is the class that actually creates the per-workload PostgreSQL
-/// container (component-design.md). DockerWorkloadExecutorTests only ever exercises this indirectly
-/// through FakeExecutionDatabaseProvisioner, so these tests cover the real implementation directly
-/// against FakeContainerOperations - including the container-Env wiring, the "pick whichever attached
-/// network actually has an IP" logic (Docker Engine API 1.45+ note in the source), and the failure
-/// paths that must throw rather than silently return a broken/empty connection string.
+/// ExecutionDatabaseProvisioner now creates a per-workload schema + role inside the System Database's
+/// Postgres server instead of spawning a new Postgres container (architects' decision, 22/09/2026 —
+/// also closes the container-retention question backlog.md #4 originally flagged). These tests exercise
+/// the real implementation against FakeSystemDatabaseAdmin (no real Postgres connection needed),
+/// covering the DDL it sends and the connection string it hands back.
 /// </summary>
 public class ExecutionDatabaseProvisionerTests
 {
-    private static ExecutionDatabaseProvisioner CreateSut(
-        FakeContainerOperations containers, string postgresImage = "postgres:16") =>
-        new(containers,
-            Options.Create(new DockerWorkloadExecutorOptions { ExecutionDatabasePostgresImage = postgresImage }),
-            NullLogger.Instance);
+    private const string BaseConnectionString = "Host=postgres;Port=5432;Database=CAWSS;Username=postgres;Password=admin1234";
 
-    private static FakeContainerOperations ContainersWithBridgeNetwork(string ip = "172.17.0.5") => new()
-    {
-        OnInspect = id => new ContainerInspectResponse
-        {
-            ID = id,
-            NetworkSettings = new NetworkSettings
-            {
-                Networks = new Dictionary<string, EndpointSettings>
-                {
-                    ["bridge"] = new EndpointSettings { IPAddress = ip },
-                },
-            },
-        },
-    };
+    private static ExecutionDatabaseProvisioner CreateSut(FakeSystemDatabaseAdmin admin, string? connectionString = BaseConnectionString) =>
+        new(admin, connectionString ?? string.Empty, NullLogger.Instance);
 
     [Fact]
-    public async Task ProvisionAsync_WhenImageNotConfigured_ThrowsWithoutTouchingDocker()
+    public void NamesFor_DerivesSchemaAndRoleNamesFromTheWorkloadIdsHexDigits()
     {
-        var createCalled = false;
-        var containers = new FakeContainerOperations { OnCreate = _ => { createCalled = true; return new CreateContainerResponse(); } };
-        var sut = CreateSut(containers, postgresImage: string.Empty);
+        var workloadId = Guid.NewGuid();
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => sut.ProvisionAsync(Guid.NewGuid(), CancellationToken.None));
+        var (schemaName, roleName) = ExecutionDatabaseProvisioner.NamesFor(workloadId);
 
-        Assert.False(createCalled);
+        Assert.Equal($"execdb_{workloadId:N}", schemaName);
+        Assert.Equal($"execdb_user_{workloadId:N}", roleName);
     }
 
     [Fact]
-    public async Task ProvisionAsync_OnSuccess_ReturnsConnectionStringBuiltFromInspectedNetworkAddress()
+    public async Task ProvisionAsync_WhenConnectionStringNotConfigured_ThrowsWithoutTouchingTheDatabase()
     {
-        var containers = ContainersWithBridgeNetwork("172.17.0.9");
-        var sut = CreateSut(containers);
+        var admin = new FakeSystemDatabaseAdmin();
+        var sut = CreateSut(admin, connectionString: string.Empty);
 
-        var handle = await sut.ProvisionAsync(Guid.NewGuid(), CancellationToken.None);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => sut.ProvisionAsync(Guid.NewGuid(), CancellationToken.None));
 
-        Assert.Contains("Host=172.17.0.9", handle.ConnectionString);
-        Assert.Contains("Port=5432", handle.ConnectionString);
-        Assert.Contains("Database=execution_db", handle.ConnectionString);
-        Assert.Contains("Username=execution_db_user", handle.ConnectionString);
-        Assert.Contains("Password=", handle.ConnectionString);
+        Assert.Empty(admin.ExecutedSql);
+    }
+
+    [Fact]
+    public async Task ProvisionAsync_SendsDdlThatCreatesASchemaAndARoleScopedToIt()
+    {
+        var admin = new FakeSystemDatabaseAdmin();
+        var sut = CreateSut(admin);
+        var workloadId = Guid.NewGuid();
+        var (schemaName, roleName) = ExecutionDatabaseProvisioner.NamesFor(workloadId);
+
+        await sut.ProvisionAsync(workloadId, CancellationToken.None);
+
+        var sql = Assert.Single(admin.ExecutedSql);
+        Assert.Contains($"CREATE SCHEMA IF NOT EXISTS \"{schemaName}\"", sql);
+        Assert.Contains($"CREATE ROLE \"{roleName}\"", sql);
+        Assert.Contains($"GRANT USAGE, CREATE ON SCHEMA \"{schemaName}\" TO \"{roleName}\"", sql);
+        Assert.Contains($"ALTER ROLE \"{roleName}\" SET search_path = \"{schemaName}\"", sql);
     }
 
     [Fact]
     public async Task ProvisionAsync_GeneratesADifferentPasswordEachCall()
     {
-        var sut = CreateSut(ContainersWithBridgeNetwork());
+        var admin = new FakeSystemDatabaseAdmin();
+        var sut = CreateSut(admin);
 
         var first = await sut.ProvisionAsync(Guid.NewGuid(), CancellationToken.None);
         var second = await sut.ProvisionAsync(Guid.NewGuid(), CancellationToken.None);
@@ -76,98 +71,43 @@ public class ExecutionDatabaseProvisionerTests
     }
 
     [Fact]
-    public async Task ProvisionAsync_LabelsContainerWithWorkloadIdAndExecutionDatabaseRole()
+    public async Task ProvisionAsync_ReturnsAConnectionStringForTheWorkloadsOwnRoleAndSchema_KeepingTheSameHostPortDatabase()
     {
-        CreateContainerParameters? captured = null;
-        var containers = ContainersWithBridgeNetwork();
-        containers.OnCreate = parameters => { captured = parameters; return new CreateContainerResponse { ID = "execdb-id" }; };
-        var sut = CreateSut(containers);
+        var admin = new FakeSystemDatabaseAdmin();
+        var sut = CreateSut(admin);
         var workloadId = Guid.NewGuid();
+        var (schemaName, roleName) = ExecutionDatabaseProvisioner.NamesFor(workloadId);
 
-        await sut.ProvisionAsync(workloadId, CancellationToken.None);
+        var handle = await sut.ProvisionAsync(workloadId, CancellationToken.None);
 
-        Assert.NotNull(captured);
-        Assert.Equal(workloadId.ToString(), captured!.Labels!["workload-id"]);
-        Assert.Equal("execution-database", captured.Labels["role"]);
-        Assert.Equal($"execdb-{workloadId}", captured.Name);
-        Assert.Contains(captured.Env!, e => e.StartsWith("POSTGRES_USER=execution_db_user", StringComparison.Ordinal));
-        Assert.Contains(captured.Env!, e => e.StartsWith("POSTGRES_DB=execution_db", StringComparison.Ordinal));
+        var builder = new NpgsqlConnectionStringBuilder(handle.ConnectionString);
+        Assert.Equal("postgres", builder.Host);
+        Assert.Equal(5432, builder.Port);
+        Assert.Equal("CAWSS", builder.Database);
+        Assert.Equal(roleName, builder.Username);
+        Assert.Equal(schemaName, builder.SearchPath);
+        Assert.False(string.IsNullOrEmpty(builder.Password));
     }
 
     [Fact]
-    public async Task ProvisionAsync_WhenDockerRefusesToStart_Throws()
+    public async Task ProvisionAsync_TheReturnedPasswordMatchesTheOneSentInTheDdl()
     {
-        var containers = ContainersWithBridgeNetwork();
-        containers.OnStart = _ => false;
-        var sut = CreateSut(containers);
-
-        await Assert.ThrowsAsync<InvalidOperationException>(() => sut.ProvisionAsync(Guid.NewGuid(), CancellationToken.None));
-    }
-
-    [Fact]
-    public async Task ProvisionAsync_WhenNoNetworkHasAnAddress_Throws()
-    {
-        var containers = new FakeContainerOperations
-        {
-            OnInspect = id => new ContainerInspectResponse
-            {
-                ID = id,
-                NetworkSettings = new NetworkSettings { Networks = new Dictionary<string, EndpointSettings>() },
-            },
-        };
-        var sut = CreateSut(containers);
-
-        await Assert.ThrowsAsync<InvalidOperationException>(() => sut.ProvisionAsync(Guid.NewGuid(), CancellationToken.None));
-    }
-
-    [Fact]
-    public async Task ProvisionAsync_WhenNetworksDictionaryItselfIsNull_Throws()
-    {
-        // Distinct from NetworkSettings being null entirely (covered below): here NetworkSettings is
-        // present but its Networks dictionary is null, exercising the other side of the `?.` chain.
-        var containers = new FakeContainerOperations
-        {
-            OnInspect = id => new ContainerInspectResponse { ID = id, NetworkSettings = new NetworkSettings { Networks = null } },
-        };
-        var sut = CreateSut(containers);
-
-        await Assert.ThrowsAsync<InvalidOperationException>(() => sut.ProvisionAsync(Guid.NewGuid(), CancellationToken.None));
-    }
-
-    [Fact]
-    public async Task ProvisionAsync_WhenNetworkSettingsIsNull_Throws()
-    {
-        var containers = new FakeContainerOperations
-        {
-            OnInspect = id => new ContainerInspectResponse { ID = id, NetworkSettings = null },
-        };
-        var sut = CreateSut(containers);
-
-        await Assert.ThrowsAsync<InvalidOperationException>(() => sut.ProvisionAsync(Guid.NewGuid(), CancellationToken.None));
-    }
-
-    [Fact]
-    public async Task ProvisionAsync_WhenMultipleNetworksAttached_PicksTheOneWithANonEmptyAddress()
-    {
-        var containers = new FakeContainerOperations
-        {
-            OnInspect = id => new ContainerInspectResponse
-            {
-                ID = id,
-                NetworkSettings = new NetworkSettings
-                {
-                    Networks = new Dictionary<string, EndpointSettings>
-                    {
-                        ["isolated"] = new EndpointSettings { IPAddress = "" },
-                        ["bridge"] = new EndpointSettings { IPAddress = "172.17.0.42" },
-                    },
-                },
-            },
-        };
-        var sut = CreateSut(containers);
+        var admin = new FakeSystemDatabaseAdmin();
+        var sut = CreateSut(admin);
 
         var handle = await sut.ProvisionAsync(Guid.NewGuid(), CancellationToken.None);
 
-        Assert.Contains("Host=172.17.0.42", handle.ConnectionString);
+        var password = new NpgsqlConnectionStringBuilder(handle.ConnectionString).Password;
+        Assert.False(string.IsNullOrEmpty(password));
+        Assert.Contains(password!, Assert.Single(admin.ExecutedSql));
+    }
+
+    [Fact]
+    public async Task ProvisionAsync_WhenTheDatabaseCallFails_PropagatesTheException()
+    {
+        var admin = new FakeSystemDatabaseAdmin { OnExecute = (_, _) => throw new InvalidOperationException("simulated Postgres failure") };
+        var sut = CreateSut(admin);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => sut.ProvisionAsync(Guid.NewGuid(), CancellationToken.None));
     }
 }

@@ -1,96 +1,88 @@
 using System.Security.Cryptography;
-using Docker.DotNet;
-using Docker.DotNet.Models;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Npgsql;
 
 namespace ExecutionController.Execution;
 
 /// <summary>
-/// Creates and starts the per-workload Execution Database container (component-design.md's "Execution
-/// Database" section). Uses the same IContainerOperations surface as DockerWorkloadExecutor — this is a
-/// small helper class it calls, not a second entry point into Docker.DotNet with a different contract.
-/// No teardown/cleanup here: retention is explicitly undecided (backlog.md #4) and this MVP intentionally
-/// leaves Execution Database containers running rather than inventing a destructive policy.
+/// Provisions a per-workload, logically isolated persistence target inside the System Database's own
+/// Postgres server — a dedicated schema + role — instead of spawning a whole new Postgres CONTAINER per
+/// workload (architects' decision, 22/09/2026: also closes the unbounded-container-growth retention
+/// question backlog.md #4 originally flagged, since there is no longer a container to ever tear down —
+/// the schema/role retention question itself is still open, just against a cheaper resource). The
+/// workload's own program still decides what tables to create inside its schema — Execution Controller
+/// only creates the schema/role, exactly as it previously only created an empty database container.
 /// </summary>
 public sealed class ExecutionDatabaseProvisioner : IExecutionDatabaseProvisioner
 {
-    private const int PostgresPort = 5432;
-    private const string DatabaseName = "execution_db";
-    private const string DatabaseUser = "execution_db_user";
-
-    private readonly IContainerOperations _containers;
-    private readonly DockerWorkloadExecutorOptions _options;
+    private readonly ISystemDatabaseAdmin _admin;
+    private readonly string _connectionString;
     private readonly ILogger _logger;
 
-    public ExecutionDatabaseProvisioner(
-        IContainerOperations containers, IOptions<DockerWorkloadExecutorOptions> options, ILogger logger)
+    public ExecutionDatabaseProvisioner(IOptions<ExecutionDatabaseProvisionerOptions> options, ILogger logger)
+        : this(
+            new NpgsqlSystemDatabaseAdmin(options.Value.SystemDatabaseConnectionString),
+            options.Value.SystemDatabaseConnectionString,
+            logger)
     {
-        _containers = containers;
-        _options = options.Value;
+    }
+
+    internal ExecutionDatabaseProvisioner(ISystemDatabaseAdmin admin, string connectionString, ILogger logger)
+    {
+        _admin = admin;
+        _connectionString = connectionString;
         _logger = logger;
     }
 
     public async Task<ExecutionDatabaseHandle> ProvisionAsync(Guid workloadId, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(_options.ExecutionDatabasePostgresImage))
+        if (string.IsNullOrWhiteSpace(_connectionString))
         {
-            throw new InvalidOperationException("EXECUTION_DATABASE_POSTGRES_IMAGE is not configured");
+            throw new InvalidOperationException("POSTGRES_CONNECTION_STRING is not configured");
         }
+
+        var (schemaName, roleName) = NamesFor(workloadId);
 
         // Generated fresh per workload, never hardcoded, never logged, never returned to the caller
         // beyond the connection string itself (CLAUDE.md §8, same principle as KA-04's registry password).
         var password = GeneratePassword();
 
-        var response = await _containers.CreateContainerAsync(new CreateContainerParameters
-        {
-            Image = _options.ExecutionDatabasePostgresImage,
-            Name = $"execdb-{workloadId}",
-            Labels = new Dictionary<string, string>
-            {
-                ["workload-id"] = workloadId.ToString(),
-                ["role"] = "execution-database",
-            },
-            Env =
-            [
-                $"POSTGRES_USER={DatabaseUser}",
-                $"POSTGRES_PASSWORD={password}",
-                $"POSTGRES_DB={DatabaseName}",
-            ],
-            HostConfig = new HostConfig { RestartPolicy = new RestartPolicy { Name = RestartPolicyKind.No } },
-        }, ct);
-
-        var started = await _containers.StartContainerAsync(response.ID, new ContainerStartParameters(), ct);
-        if (!started)
-        {
-            throw new InvalidOperationException($"Docker refused to start Execution Database container {response.ID}");
-        }
-
-        var inspected = await _containers.InspectContainerAsync(response.ID, ct);
-        // The legacy top-level NetworkSettings.IPAddress field is gone as of Docker Engine API 1.45+
-        // (confirmed empty against API 1.55 during MVP testing 18/09/2026) - the address now only
-        // lives under NetworkSettings.Networks[<network-name>].IPAddress. No NetworkingConfig is set
-        // above, so Docker attaches the container to the default "bridge" network; take whichever
-        // attached network actually has an address rather than hardcoding "bridge" by name.
-        var host = inspected.NetworkSettings?.Networks?.Values
-            .Select(n => n.IPAddress)
-            .FirstOrDefault(ip => !string.IsNullOrWhiteSpace(ip));
-        if (string.IsNullOrWhiteSpace(host))
-        {
-            throw new InvalidOperationException(
-                $"Execution Database container {response.ID} has no bridge network IP address");
-        }
+        await _admin.ExecuteAsync(BuildProvisioningSql(schemaName, roleName, password), ct);
 
         _logger.LogInformation(
-            "Provisioned Execution Database container {ContainerId} for workload {WorkloadId}",
-            response.ID, workloadId);
+            "Provisioned Execution Database schema {SchemaName} for workload {WorkloadId}", schemaName, workloadId);
 
-        var connectionString =
-            $"Host={host};Port={PostgresPort};Database={DatabaseName};Username={DatabaseUser};Password={password}";
-        return new ExecutionDatabaseHandle(response.ID, connectionString);
+        var connectionStringBuilder = new NpgsqlConnectionStringBuilder(_connectionString)
+        {
+            Username = roleName,
+            Password = password,
+            SearchPath = schemaName,
+        };
+
+        return new ExecutionDatabaseHandle(connectionStringBuilder.ConnectionString);
     }
 
-    /// <summary>Cryptographically random, hex-encoded so it never contains characters (';', '=', etc.)
-    /// that would need escaping inside the connection string it ends up embedded in.</summary>
+    /// <summary>"N" format (no hyphens) keeps these valid, unquoted-style Postgres identifier bodies once
+    /// prefixed with a letter — Postgres identifiers can't start with a digit, and a raw Guid's string
+    /// form can.</summary>
+    internal static (string SchemaName, string RoleName) NamesFor(Guid workloadId)
+    {
+        var suffix = workloadId.ToString("N");
+        return ($"execdb_{suffix}", $"execdb_user_{suffix}");
+    }
+
+    /// <summary>Builds the DDL batch that creates a workload's isolated schema and a role scoped to only
+    /// that schema (USAGE+CREATE there, nothing else — no grants on `public` or any other schema).
+    /// Identifiers are derived purely from a Guid's hex digits (system-generated, never user input) and
+    /// the password is hex-encoded (GeneratePassword) — neither can contain characters ('"', "'", ';')
+    /// that would need escaping, so string interpolation here is safe (Postgres DDL doesn't support
+    /// parameterized identifiers/CREATE ROLE ... PASSWORD values anyway).</summary>
+    internal static string BuildProvisioningSql(string schemaName, string roleName, string password) => $"""
+        CREATE SCHEMA IF NOT EXISTS "{schemaName}";
+        CREATE ROLE "{roleName}" WITH LOGIN PASSWORD '{password}';
+        GRANT USAGE, CREATE ON SCHEMA "{schemaName}" TO "{roleName}";
+        ALTER ROLE "{roleName}" SET search_path = "{schemaName}";
+        """;
+
     private static string GeneratePassword() => Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
 }

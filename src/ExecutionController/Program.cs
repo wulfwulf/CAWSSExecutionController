@@ -23,10 +23,15 @@ builder.Services.Configure<WebSocketTransportOptions>(o =>
 });
 
 builder.Services.Configure<DockerWorkloadExecutorOptions>(o =>
+    configuration.GetSection(DockerWorkloadExecutorOptions.SectionName).Bind(o));
+
+// Per-workload Execution Database: a schema + role inside the SAME System Database Postgres server
+// Backend API uses (architects' decision, 22/09/2026 - no longer a separately spawned Postgres
+// container). Reuses the exact env var name Backend API's own Postgres connection uses.
+builder.Services.Configure<ExecutionDatabaseProvisionerOptions>(o =>
 {
-    o.ExecutionDatabasePostgresImage = configuration["EXECUTION_DATABASE_POSTGRES_IMAGE"]
-        ?? throw new InvalidOperationException("EXECUTION_DATABASE_POSTGRES_IMAGE is required");
-    configuration.GetSection(DockerWorkloadExecutorOptions.SectionName).Bind(o);
+    o.SystemDatabaseConnectionString = configuration["POSTGRES_CONNECTION_STRING"]
+        ?? throw new InvalidOperationException("POSTGRES_CONNECTION_STRING is required");
 });
 
 builder.Services.Configure<CouchDbOptions>(o =>

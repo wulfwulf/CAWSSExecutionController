@@ -154,7 +154,7 @@ public class DockerWorkloadExecutorTests
         var workloadId = Guid.NewGuid();
         var executionDatabaseProvisioner = new FakeExecutionDatabaseProvisioner
         {
-            OnProvision = _ => new ExecutionDatabaseHandle("execdb-container-id", "Host=127.0.0.1;Password=super-secret"),
+            OnProvision = _ => new ExecutionDatabaseHandle("Host=127.0.0.1;Password=super-secret"),
         };
         var containers = new FakeContainerOperations();
         var sut = CreateSut(containers, executionDatabaseProvisioner);
@@ -163,18 +163,18 @@ public class DockerWorkloadExecutorTests
 
         Assert.Equal([workloadId], executionDatabaseProvisioner.ProvisionedWorkloadIds);
         Assert.DoesNotContain("super-secret", handle.ContainerId);
-        Assert.DoesNotContain("execdb-container-id", handle.ContainerId);
     }
 
     [Fact]
-    public async Task PauseAsync_NeverOperatesOnTheExecutionDatabaseContainer()
+    public async Task PauseAsync_OnlyEverOperatesOnTheWorkloadsOwnTrackedContainer()
     {
-        // R.1: the Execution Database must keep running through pause/resume — Pause/Resume/Stop must
-        // only ever touch the workload's own tracked container id, never the execution database's.
+        // Execution Database is now a Postgres schema (22/09/2026), not a Docker container, so it can
+        // no longer be accidentally paused - this now just guards that Pause touches only the id
+        // tracked for this workload, not some other id.
         var workloadId = Guid.NewGuid();
         var executionDatabaseProvisioner = new FakeExecutionDatabaseProvisioner
         {
-            OnProvision = _ => new ExecutionDatabaseHandle("execdb-container-id", "Host=127.0.0.1"),
+            OnProvision = _ => new ExecutionDatabaseHandle("Host=127.0.0.1"),
         };
         var pausedIds = new List<string>();
         var containers = new FakeContainerOperations

@@ -24,10 +24,6 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
     private readonly IExecutionDatabaseProvisioner _executionDatabaseProvisioner;
     private readonly ConcurrentDictionary<Guid, string> _containerIdsByWorkload = new();
 
-    // Tracked separately from _containerIdsByWorkload (and never touched by Pause/Resume/Stop below):
-    // the Execution Database must keep running through a workload's pause/resume cycle (R.1).
-    private readonly ConcurrentDictionary<Guid, string> _executionDatabaseContainerIdsByWorkload = new();
-
     // A workload's terminal status (Completed/Failed) must be reported exactly once, whether it comes
     // from an explicit StopAsync call or from the background exit watcher below noticing the container
     // exited on its own - without this, both could race and raise two conflicting terminal events.
@@ -38,8 +34,9 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
     public DockerWorkloadExecutor(
         IContainerOperations containers,
         IOptions<DockerWorkloadExecutorOptions> options,
+        IOptions<ExecutionDatabaseProvisionerOptions> executionDatabaseOptions,
         ILogger<DockerWorkloadExecutor> logger)
-        : this(containers, options, logger, new ExecutionDatabaseProvisioner(containers, options, logger))
+        : this(containers, options, logger, new ExecutionDatabaseProvisioner(executionDatabaseOptions, logger))
     {
     }
 
@@ -60,7 +57,6 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         try
         {
             var executionDatabase = await _executionDatabaseProvisioner.ProvisionAsync(command.WorkloadId, ct);
-            _executionDatabaseContainerIdsByWorkload[command.WorkloadId] = executionDatabase.ContainerId;
 
             var response = await _containers.CreateContainerAsync(new CreateContainerParameters
             {
