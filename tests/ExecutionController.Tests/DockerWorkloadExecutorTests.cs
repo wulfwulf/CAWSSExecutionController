@@ -166,6 +166,35 @@ public class DockerWorkloadExecutorTests
     }
 
     [Fact]
+    public async Task PauseThenResume_NeverReprovisionsTheExecutionDatabase()
+    {
+        // R.1: pause/resume must never touch the workload's persistent data. The container-reuse
+        // test above (PauseThenResume_ReuseTheSameContainer_NeverRecreatingIt) covers the container
+        // side; this covers the other half - the Execution Database schema/role a workload's own
+        // program writes its checkpoints to must be provisioned exactly once, at Start, and never
+        // re-provisioned by Pause/Resume (a second ProvisionAsync call would risk re-running
+        // CREATE SCHEMA/CREATE ROLE against data that's already there).
+        var executionDatabaseProvisioner = new FakeExecutionDatabaseProvisioner
+        {
+            OnProvision = _ => new ExecutionDatabaseHandle("Host=127.0.0.1"),
+        };
+        var containers = new FakeContainerOperations
+        {
+            OnCreate = _ => new Docker.DotNet.Models.CreateContainerResponse { ID = "stable-container-id" },
+        };
+        var sut = CreateSut(containers, executionDatabaseProvisioner);
+        var workloadId = Guid.NewGuid();
+
+        await sut.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
+        await sut.PauseAsync(workloadId, CancellationToken.None);
+        await sut.ResumeAsync(workloadId, CancellationToken.None);
+        await sut.PauseAsync(workloadId, CancellationToken.None);
+        await sut.ResumeAsync(workloadId, CancellationToken.None);
+
+        Assert.Equal([workloadId], executionDatabaseProvisioner.ProvisionedWorkloadIds);
+    }
+
+    [Fact]
     public async Task PauseAsync_OnlyEverOperatesOnTheWorkloadsOwnTrackedContainer()
     {
         // Execution Database is now a Postgres schema (22/09/2026), not a Docker container, so it can
