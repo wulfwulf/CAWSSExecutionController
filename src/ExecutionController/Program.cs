@@ -58,6 +58,9 @@ builder.Services.AddSingleton<IRegistryCredentialService, HtpasswdRegistryCreden
 
 builder.Services.AddHttpClient<ILogRepository, CouchDbLogRepository>();
 
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<ExecutionWindowScheduler>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<ExecutionWindowScheduler>());
 builder.Services.AddHostedService<ExecutionControllerHostedService>();
 
 var app = builder.Build();

@@ -36,6 +36,8 @@ public sealed class ExecutionEndpointsTests : IAsyncDisposable
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton<IWorkloadExecutor>(_executor);
+        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton<ExecutionWindowScheduler>();
 
         _app = builder.Build();
         _app.MapExecutionEndpoints(Secret);
@@ -88,6 +90,48 @@ public sealed class ExecutionEndpointsTests : IAsyncDisposable
         var handle = await response.Content.ReadFromJsonAsync<ExecutionHandle>();
         Assert.Equal(workloadId, handle!.WorkloadId);
         Assert.Equal([workloadId], _executor.StartCalls.Select(c => c.WorkloadId));
+    }
+
+    [Fact]
+    public async Task Start_WithValidSharedSecret_RegistersWindowsWithTheScheduler_SoAWorkloadStartingOutsideItsWindowGetsPausedAutomatically()
+    {
+        // End-to-end regression test for the P.1 gap (backlog.md #1): ExecutionWindows used to be
+        // recorded on StartAsync and never read again. This exercises the real HTTP handler wiring
+        // (not just ExecutionWindowScheduler in isolation) to catch a regression where /start stops
+        // handing its windows to the scheduler.
+        _client.DefaultRequestHeaders.Add(SecretHeaderName, Secret);
+        var workloadId = Guid.NewGuid();
+        var futureWindow = new ExecutionWindow(DateTimeOffset.UtcNow.AddHours(1), DateTimeOffset.UtcNow.AddHours(2));
+        var command = new StartCommand(workloadId, "example/workload:latest", VCpu: 1, RamMb: 512, ExecutionWindows: [futureWindow]);
+
+        var response = await _client.PostAsJsonAsync("/api/execution/start", command);
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        // Register() evaluates immediately on its own fire-and-forget Task rather than being awaited by
+        // the endpoint handler, so poll briefly instead of asserting the instant the HTTP call returns.
+        var deadline = DateTime.UtcNow.AddSeconds(2);
+        while (_executor.PauseCalls.Count == 0 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(20);
+        }
+
+        Assert.Equal([workloadId], _executor.PauseCalls);
+    }
+
+    [Fact]
+    public async Task Start_WhenTheExecutorFailsToProduceAContainer_DoesNotRegisterWithTheScheduler()
+    {
+        _executor.OnStart = command => new ExecutionHandle(command.WorkloadId, string.Empty);
+        _client.DefaultRequestHeaders.Add(SecretHeaderName, Secret);
+        var workloadId = Guid.NewGuid();
+        var futureWindow = new ExecutionWindow(DateTimeOffset.UtcNow.AddHours(1), DateTimeOffset.UtcNow.AddHours(2));
+        var command = new StartCommand(workloadId, "example/workload:latest", VCpu: 1, RamMb: 512, ExecutionWindows: [futureWindow]);
+
+        var response = await _client.PostAsJsonAsync("/api/execution/start", command);
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        await Task.Delay(200); // give a wrongly-registered scheduler entry a chance to misfire
+        Assert.Empty(_executor.PauseCalls);
     }
 
     [Fact]

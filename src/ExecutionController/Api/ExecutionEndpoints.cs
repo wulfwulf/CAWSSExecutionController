@@ -16,7 +16,7 @@ public static class ExecutionEndpoints
     {
         var group = app.MapGroup("/api/execution");
 
-        group.MapPost("/start", async (StartCommand command, IWorkloadExecutor executor, HttpRequest request, CancellationToken ct) =>
+        group.MapPost("/start", async (StartCommand command, IWorkloadExecutor executor, ExecutionWindowScheduler scheduler, HttpRequest request, CancellationToken ct) =>
         {
             if (!IsAuthorized(request, sharedSecret))
             {
@@ -24,6 +24,14 @@ public static class ExecutionEndpoints
             }
 
             var handle = await executor.StartAsync(command, ct);
+            if (!string.IsNullOrEmpty(handle.ContainerId))
+            {
+                // Only hand the windows to the scheduler once a container actually exists - StartAsync
+                // reports its own failure as a Failed StatusChangedEvent (see DockerWorkloadExecutor),
+                // and registering afterwards would incorrectly resurrect the workload as "running".
+                scheduler.Register(command.WorkloadId, command.ExecutionWindows);
+            }
+
             return Results.Accepted(value: handle);
         });
 
