@@ -2,7 +2,6 @@ using Docker.DotNet;
 using ExecutionController.Api;
 using ExecutionController.Execution;
 using ExecutionController.Logging;
-using ExecutionController.Registry;
 using ExecutionController.Transport;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -30,12 +29,6 @@ builder.Services.Configure<DockerWorkloadExecutorOptions>(o =>
     configuration.GetSection(DockerWorkloadExecutorOptions.SectionName).Bind(o);
 });
 
-builder.Services.Configure<HtpasswdRegistryCredentialServiceOptions>(o =>
-{
-    o.HtpasswdPath = configuration["DOCKER_REGISTRY_HTPASSWD_PATH"] ?? string.Empty;
-    configuration.GetSection(HtpasswdRegistryCredentialServiceOptions.SectionName).Bind(o);
-});
-
 builder.Services.Configure<CouchDbOptions>(o =>
 {
     o.Url = configuration["COUCHDB_URL"] ?? throw new InvalidOperationException("COUCHDB_URL is required");
@@ -54,7 +47,6 @@ var dockerClient = string.IsNullOrWhiteSpace(dockerHost)
 builder.Services.AddSingleton<IDockerClient>(dockerClient);
 builder.Services.AddSingleton(sp => sp.GetRequiredService<IDockerClient>().Containers);
 builder.Services.AddSingleton<IWorkloadExecutor, DockerWorkloadExecutor>();
-builder.Services.AddSingleton<IRegistryCredentialService, HtpasswdRegistryCredentialService>();
 
 builder.Services.AddHttpClient<ILogRepository, CouchDbLogRepository>();
 
