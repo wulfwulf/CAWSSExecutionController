@@ -23,9 +23,10 @@ til Web Application og WebSockets til Execution Controller.
 
 ## Ansvar
 
-Backend API struktureres efter PRÆCIS de syv komponenter fra C4-diagrammet
-(`/docs/architecture/c4-diagram.pdf`, Level 3) — én service-/controller-gruppe pr. komponent, ikke en
-anden inddeling:
+Backend API struktureres efter PRÆCIS de seks komponenter fra CLAUDE.md §4 Level 3 — én
+service-/controller-gruppe pr. komponent, ikke en anden inddeling. (**Ændret 22/09/2026**:
+EnergyForecast-komponenten er droppet — se CLAUDE.md §2/§3's beslutningslog; `c4-diagram.pdf` selv er
+endnu ikke opdateret til at afspejle dette, se `c4-container.md`s note.)
 
 - **Login**: håndterer login-flowet, henter/validerer JWT fra Keycloak.
 - **User**: registrerer/fjerner brugere, administrerer whitelist af Google-emails (US 1.1, 1.3).
@@ -34,10 +35,10 @@ anden inddeling:
   ligger i Backend API, IKKE i Execution Controller/IntegrationDeveloper-agentens ansvar.
 - **Estimator**: implementer hybrid-modellen fra CLAUDE.md §7 præcis. Ingen alternative heuristikker.
   Læser/skriver System Database.
-- **EnergyForecast**: henter og kombinerer data fra Weather API og Electricity Rate API til en
-  ElectricityRateForecast.
-- **Scheduler**: forespørger estimat fra Estimator og prognose fra EnergyForecast, kombinerer med
-  deadline til en ExecutionPlan, og sender denne til Execution Controller.
+- **Scheduler**: forespørger estimat fra Estimator, henter elprisprognosen direkte fra Carnot
+  (`openapi.carnot.dk`, `CarnotElectricityRateForecastProvider`) — EnergyForecast-komponenten er droppet
+  (CLAUDE.md §2/§3's beslutningslog 22/09/2026) — kombinerer med deadline til en ExecutionPlan, og sender
+  denne til Execution Controller.
 - **Log**: ensartet logging til Backend API's egen CouchDB-logdatabase (adskilt fra Execution
   Controllerens — se CLAUDE.md §2/§3).
 
@@ -46,7 +47,9 @@ Derudover:
   JSON/HTTP vs. WebSockets-uoverensstemmelsen), som Execution Controller forbinder til for at
   rapportere statusændringer (start/stop/pause/resume/completed/failed) — ikke polling.
 - Dataadgang: PostgreSQL (System Database) for systemdata (Entity Framework Core er tilladt til
-  abstraktion). Backend API tilgår IKKE Execution Database — den ejes af Execution Controller.
+  abstraktion). Backend API tilgår IKKE Execution Database (pr.-workload schemaer/roller, som siden
+  22/09/2026 lever i SAMME Postgres-server som System Database, men provisioneres og ejes af Execution
+  Controller — se CLAUDE.md §2/§3). Backend API's egne EF Core-tabeller rører aldrig disse schemaer.
 - Integration med Keycloak (OIDC) for autentificering/autorisation — håndhæv SE.1 (kun egne workloads)
   og SE.2 (autentificering kræves) på alle endpoints, ikke kun i UI'et.
 - Enhedstest af egen kode, hvor det er trivielt (fuld testdækning er BackendSoftwareTester-agentens
