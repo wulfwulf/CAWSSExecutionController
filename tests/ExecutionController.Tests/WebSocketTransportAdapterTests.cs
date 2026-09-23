@@ -1,6 +1,7 @@
+using System.Net.WebSockets;
 using System.Text.Json;
+using System.Threading.Channels;
 using Contracts;
-using ExecutionController.Logging;
 using ExecutionController.Tests.Fakes;
 using ExecutionController.Transport;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -10,28 +11,29 @@ namespace ExecutionController.Tests;
 
 /// <summary>
 /// WebSocketTransportAdapter is the thin send-only translation layer described in CLAUDE.md §9's
-/// mitigation: it must have zero Docker/orchestration knowledge, only translate IWorkloadExecutor's
-/// StatusChanged event to/from the wire. Tested against a real loopback WebSocket server
-/// (LoopbackWebSocketServer, built from BCL types only) instead of a live Backend API, plus
-/// FakeWorkloadExecutor/FakeLogRepository for the two things it depends on.
+/// mitigation: it must have zero Docker/orchestration knowledge, only relay queued StatusChangedEvents
+/// onto the wire. Tested against a real loopback WebSocket server (LoopbackWebSocketServer, built from
+/// BCL types only) instead of a live Backend API, with a plain Channel standing in for the outbox that
+/// ExecutionControllerHostedService owns.
 /// </summary>
 public sealed class WebSocketTransportAdapterTests
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
     private static WebSocketTransportAdapter CreateSut(
-        FakeWorkloadExecutor executor, FakeLogRepository logRepository, string wsUrl, string secret = "shared-secret") =>
-        new(executor,
+        Channel<StatusChangedEvent> outbox, string wsUrl, string secret = "shared-secret") =>
+        new(outbox.Reader,
             Options.Create(new WebSocketTransportOptions { BackendWebSocketUrl = wsUrl, SharedSecret = secret }),
-            logRepository,
             NullLogger<WebSocketTransportAdapter>.Instance);
+
+    private static StatusChangedEvent NewEvent(Guid workloadId, string statusCode = StatusCode.Running) =>
+        new(workloadId, statusCode, "x", DateTimeOffset.UtcNow);
 
     [Fact]
     public async Task ConnectAsync_SendsTheSharedSecretAsAHandshakeHeader()
     {
         await using var server = new LoopbackWebSocketServer();
-        var executor = new FakeWorkloadExecutor();
-        var adapter = CreateSut(executor, new FakeLogRepository(), server.WsUrl, secret: "super-secret-value");
+        var adapter = CreateSut(Channel.CreateUnbounded<StatusChangedEvent>(), server.WsUrl, secret: "super-secret-value");
 
         await adapter.ConnectAsync(CancellationToken.None);
         await server.WaitForConnectionAsync(Timeout);
@@ -41,135 +43,104 @@ public sealed class WebSocketTransportAdapterTests
     }
 
     [Fact]
-    public async Task StatusChanged_SendsSerializedEventOverTheSocket()
+    public async Task RunAsync_SendsQueuedEventsInOrder_AndRemovesThemFromTheOutbox()
     {
         await using var server = new LoopbackWebSocketServer();
-        var executor = new FakeWorkloadExecutor();
-        var adapter = CreateSut(executor, new FakeLogRepository(), server.WsUrl);
+        var outbox = Channel.CreateUnbounded<StatusChangedEvent>();
+        var adapter = CreateSut(outbox, server.WsUrl);
         await adapter.ConnectAsync(CancellationToken.None);
 
         var workloadId = Guid.NewGuid();
-        var receiveTask = server.ReceiveTextAsync(Timeout);
-        executor.RaiseStatusChanged(new StatusChangedEvent(workloadId, StatusCode.Running, "Container started", DateTimeOffset.UtcNow));
-        var json = await receiveTask;
+        outbox.Writer.TryWrite(NewEvent(workloadId, StatusCode.Running));
+        outbox.Writer.TryWrite(NewEvent(workloadId, StatusCode.Completed));
 
-        var received = JsonSerializer.Deserialize<StatusChangedEvent>(json, new JsonSerializerOptions(JsonSerializerDefaults.Web));
-        Assert.NotNull(received);
-        Assert.Equal(workloadId, received!.WorkloadId);
-        Assert.Equal(StatusCode.Running, received.StatusCode);
+        using var cts = new CancellationTokenSource();
+        var runTask = adapter.RunAsync(cts.Token);
+
+        var first = Deserialize(await server.ReceiveTextAsync(Timeout));
+        var second = Deserialize(await server.ReceiveTextAsync(Timeout));
+        Assert.Equal(workloadId, first.WorkloadId);
+        Assert.Equal(StatusCode.Running, first.StatusCode);
+        Assert.Equal(StatusCode.Completed, second.StatusCode);
+        Assert.Equal(0, outbox.Reader.Count);
+
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask);
         await adapter.DisposeAsync();
     }
 
     [Fact]
-    public async Task StatusChanged_AlwaysMirrorsTheEventIntoTheLogRepository()
+    public async Task RunAsync_ReturnsNormally_WhenTheServerDropsTheConnection_EvenWithNothingToSend()
+    {
+        // The actual bug (23/09/2026): with nothing receiving, a dropped connection was only noticed on
+        // the next send - which then lost that event. RunAsync must notice on its own.
+        await using var server = new LoopbackWebSocketServer();
+        var adapter = CreateSut(Channel.CreateUnbounded<StatusChangedEvent>(), server.WsUrl);
+        await adapter.ConnectAsync(CancellationToken.None);
+        var serverSocket = await server.WaitForConnectionAsync(Timeout);
+
+        var runTask = adapter.RunAsync(CancellationToken.None);
+        await serverSocket.CloseOutputAsync(WebSocketCloseStatus.EndpointUnavailable, "restarting", CancellationToken.None);
+
+        var completed = await Task.WhenAny(runTask, Task.Delay(Timeout));
+        Assert.Same(runTask, completed);
+        await runTask; // must complete normally, not throw
+        await adapter.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task RunAsync_WhenSendFails_KeepsTheEventInTheOutbox_ForTheNextConnection()
+    {
+        var outbox = Channel.CreateUnbounded<StatusChangedEvent>();
+        var workloadId = Guid.NewGuid();
+        outbox.Writer.TryWrite(NewEvent(workloadId, StatusCode.Completed));
+
+        // Never connected: SendAsync throws, which must end this connection's run without losing the event.
+        var brokenAdapter = CreateSut(outbox, "ws://127.0.0.1:1/never-connected");
+        var runTask = brokenAdapter.RunAsync(CancellationToken.None);
+        var completed = await Task.WhenAny(runTask, Task.Delay(Timeout));
+        Assert.Same(runTask, completed);
+        await runTask;
+        await brokenAdapter.DisposeAsync();
+        Assert.Equal(1, outbox.Reader.Count);
+
+        // The next connection delivers it.
+        await using var server = new LoopbackWebSocketServer();
+        var adapter = CreateSut(outbox, server.WsUrl);
+        await adapter.ConnectAsync(CancellationToken.None);
+        using var cts = new CancellationTokenSource();
+        var secondRun = adapter.RunAsync(cts.Token);
+
+        var received = Deserialize(await server.ReceiveTextAsync(Timeout));
+        Assert.Equal(workloadId, received.WorkloadId);
+        Assert.Equal(StatusCode.Completed, received.StatusCode);
+
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => secondRun);
+        await adapter.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task RunAsync_ThrowsWhenCancelled()
     {
         await using var server = new LoopbackWebSocketServer();
-        var executor = new FakeWorkloadExecutor();
-        var logRepository = new FakeLogRepository();
-        var adapter = CreateSut(executor, logRepository, server.WsUrl);
+        var adapter = CreateSut(Channel.CreateUnbounded<StatusChangedEvent>(), server.WsUrl);
         await adapter.ConnectAsync(CancellationToken.None);
         await server.WaitForConnectionAsync(Timeout);
 
-        var workloadId = Guid.NewGuid();
-        executor.RaiseStatusChanged(new StatusChangedEvent(workloadId, StatusCode.Failed, "boom", DateTimeOffset.UtcNow));
-
-        var entry = await WaitForEntryAsync(logRepository, workloadId);
-        Assert.Equal(LogSeverity.Error, entry.Level);
-        Assert.Equal("execution-controller", entry.Source);
-        Assert.Equal("boom", entry.Message);
-        await adapter.DisposeAsync();
-    }
-
-    [Fact]
-    public async Task StatusChanged_ForNonFailedStatus_LogsAtInfoLevel()
-    {
-        await using var server = new LoopbackWebSocketServer();
-        var executor = new FakeWorkloadExecutor();
-        var logRepository = new FakeLogRepository();
-        var adapter = CreateSut(executor, logRepository, server.WsUrl);
-        await adapter.ConnectAsync(CancellationToken.None);
-        await server.WaitForConnectionAsync(Timeout);
-
-        var workloadId = Guid.NewGuid();
-        executor.RaiseStatusChanged(new StatusChangedEvent(workloadId, StatusCode.Running, "ok", DateTimeOffset.UtcNow));
-
-        var entry = await WaitForEntryAsync(logRepository, workloadId);
-        Assert.Equal(LogSeverity.Info, entry.Level);
-        await adapter.DisposeAsync();
-    }
-
-    [Fact]
-    public async Task StatusChanged_WhenNeverConnected_MarksAdapterFaulted_ButStillLogs()
-    {
-        // No ConnectAsync call at all: the underlying ClientWebSocket is still in state "None", so
-        // SendAsync must throw - the adapter must catch that itself (never let it escape into the
-        // executor's StatusChanged invocation, which could otherwise crash unrelated workloads, R.2).
-        var executor = new FakeWorkloadExecutor();
-        var logRepository = new FakeLogRepository();
-        var adapter = CreateSut(executor, logRepository, "ws://127.0.0.1:1/never-connected");
-
-        var workloadId = Guid.NewGuid();
-        var exception = Record.Exception(() =>
-            executor.RaiseStatusChanged(new StatusChangedEvent(workloadId, StatusCode.Running, "x", DateTimeOffset.UtcNow)));
-
-        Assert.Null(exception);
-        await WaitForEntryAsync(logRepository, workloadId);
-        await WaitUntilAsync(() => adapter.IsFaulted, Timeout);
-        Assert.True(adapter.IsFaulted);
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => adapter.RunAsync(cts.Token));
         await adapter.DisposeAsync();
     }
 
     [Fact]
     public async Task DisposeAsync_WhenNeverConnected_DoesNotThrow()
     {
-        var adapter = CreateSut(new FakeWorkloadExecutor(), new FakeLogRepository(), "ws://127.0.0.1:1/never-connected");
+        var adapter = CreateSut(Channel.CreateUnbounded<StatusChangedEvent>(), "ws://127.0.0.1:1/never-connected");
 
         var exception = await Record.ExceptionAsync(() => adapter.DisposeAsync().AsTask());
 
         Assert.Null(exception);
-    }
-
-    [Fact]
-    public async Task DisposeAsync_AfterConnecting_UnsubscribesFromStatusChanged()
-    {
-        await using var server = new LoopbackWebSocketServer();
-        var executor = new FakeWorkloadExecutor();
-        var logRepository = new FakeLogRepository();
-        var adapter = CreateSut(executor, logRepository, server.WsUrl);
-        await adapter.ConnectAsync(CancellationToken.None);
-        await server.WaitForConnectionAsync(Timeout);
-
-        await adapter.DisposeAsync();
-
-        // After disposal, the adapter must no longer react to StatusChanged - nothing should be
-        // written to the log repository for an event raised after teardown.
-        executor.RaiseStatusChanged(new StatusChangedEvent(Guid.NewGuid(), StatusCode.Running, "after dispose", DateTimeOffset.UtcNow));
-        await Task.Delay(200);
-        Assert.DoesNotContain(logRepository.WrittenEntries, e => e.Message == "after dispose");
-    }
-
-    [Fact]
-    public async Task WaitWhileConnectedAsync_ReturnsNormally_OnceTheAdapterBecomesFaulted()
-    {
-        // Covers the loop exiting via its own condition (IsFaulted becoming true) rather than via
-        // Task.Delay being cancelled - the two are different code paths in WaitWhileConnectedAsync.
-        await using var server = new LoopbackWebSocketServer();
-        var executor = new FakeWorkloadExecutor();
-        var logRepository = new FakeLogRepository();
-        var adapter = CreateSut(executor, logRepository, server.WsUrl);
-        await adapter.ConnectAsync(CancellationToken.None);
-        var serverSocket = await server.WaitForConnectionAsync(Timeout);
-
-        serverSocket.Abort(); // breaks the connection so the client's next SendAsync fails
-        var workloadId = Guid.NewGuid();
-        executor.RaiseStatusChanged(new StatusChangedEvent(workloadId, StatusCode.Running, "x", DateTimeOffset.UtcNow));
-        await WaitUntilAsync(() => adapter.IsFaulted, Timeout);
-
-        var waitTask = adapter.WaitWhileConnectedAsync(CancellationToken.None);
-        var completed = await Task.WhenAny(waitTask, Task.Delay(Timeout));
-
-        Assert.Same(waitTask, completed);
-        await waitTask; // must complete normally, not throw
     }
 
     [Fact]
@@ -179,8 +150,7 @@ public sealed class WebSocketTransportAdapterTests
         // connection is already broken, CloseAsync throwing must not prevent cleanup or escape to the
         // caller (this runs during host shutdown, so it must never itself become a crash).
         await using var server = new LoopbackWebSocketServer();
-        var executor = new FakeWorkloadExecutor();
-        var adapter = CreateSut(executor, new FakeLogRepository(), server.WsUrl);
+        var adapter = CreateSut(Channel.CreateUnbounded<StatusChangedEvent>(), server.WsUrl);
         await adapter.ConnectAsync(CancellationToken.None);
         var serverSocket = await server.WaitForConnectionAsync(Timeout);
 
@@ -190,51 +160,6 @@ public sealed class WebSocketTransportAdapterTests
         Assert.Null(exception);
     }
 
-    [Fact]
-    public async Task WaitWhileConnectedAsync_ReturnsWhenCancelled()
-    {
-        await using var server = new LoopbackWebSocketServer();
-        var executor = new FakeWorkloadExecutor();
-        var adapter = CreateSut(executor, new FakeLogRepository(), server.WsUrl);
-        await adapter.ConnectAsync(CancellationToken.None);
-        await server.WaitForConnectionAsync(Timeout);
-
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
-        var exception = await Record.ExceptionAsync(() => adapter.WaitWhileConnectedAsync(cts.Token));
-
-        Assert.IsType<TaskCanceledException>(exception);
-        await adapter.DisposeAsync();
-    }
-
-    private static async Task<LogEntry> WaitForEntryAsync(FakeLogRepository repository, Guid workloadId)
-    {
-        var deadline = DateTime.UtcNow + Timeout;
-        while (DateTime.UtcNow < deadline)
-        {
-            if (repository.WrittenEntries.Any(e => e.WorkloadId == workloadId.ToString()))
-            {
-                return repository.WrittenEntries.First(e => e.WorkloadId == workloadId.ToString());
-            }
-
-            await Task.Delay(20);
-        }
-
-        throw new TimeoutException($"No log entry written for workload {workloadId} in time.");
-    }
-
-    private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
-    {
-        var deadline = DateTime.UtcNow + timeout;
-        while (DateTime.UtcNow < deadline)
-        {
-            if (condition())
-            {
-                return;
-            }
-
-            await Task.Delay(20);
-        }
-
-        throw new TimeoutException("Condition was not met in time.");
-    }
+    private static StatusChangedEvent Deserialize(string json) =>
+        JsonSerializer.Deserialize<StatusChangedEvent>(json, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
 }
