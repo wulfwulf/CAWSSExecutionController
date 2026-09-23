@@ -161,6 +161,18 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
     /// Shared per-workload isolation boundary (R.2): looks up the tracked container, runs the given
     /// Docker.DotNet operation, and converts any failure — including "unknown workload" — into a
     /// Failed event instead of an exception that would otherwise propagate out of the executor.
+    ///
+    /// Uses RaiseTerminalOnce, not a plain Raise — found 23/09/2026 from a real run: a container
+    /// that finishes almost immediately can already have exited by the time ExecutionWindowScheduler's
+    /// next scheduled PauseAsync call (queued right after Start) reaches Docker, which then answers
+    /// 409 Conflict ("container is not running"). WatchForExitAsync will already have reported
+    /// Completed for that same workload by then — a plain Raise here would still fire a second,
+    /// contradictory Failed event, and WorkloadStatusUpdateService (Backend API) applies whatever
+    /// status arrives last with no ordering guard of its own, so the workload's real outcome
+    /// (Completed) got silently overwritten by this unrelated race. RaiseTerminalOnce makes this
+    /// path respect the same "exactly once" terminal-status guarantee Stop/WatchForExitAsync already
+    /// do - once a terminal status is reported, a later Pause/Resume/Stop failure for the same
+    /// workload is logged but never raised.
     /// </summary>
     private async Task RunIsolated(Guid workloadId, Func<string, Task> operation)
     {
@@ -176,7 +188,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogError(ex, "Operation failed for workload {WorkloadId}", workloadId);
-            Raise(workloadId, StatusCode.Failed, ex.Message);
+            RaiseTerminalOnce(workloadId, StatusCode.Failed, ex.Message);
         }
     }
 

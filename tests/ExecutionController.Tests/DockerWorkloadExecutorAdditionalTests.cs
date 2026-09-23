@@ -151,6 +151,38 @@ public class DockerWorkloadExecutorAdditionalTests
     }
 
     [Fact]
+    public async Task PauseAsync_FailingAfterTheContainerAlreadyExited_DoesNotOverwriteTheEarlierCompletedStatus()
+    {
+        // Real bug, found 23/09/2026: ExecutionWindowScheduler queues a PauseAsync call right after
+        // Start whenever a workload starts outside its first window. For a container that finishes
+        // almost immediately (a trivial test image), WatchForExitAsync can already have reported
+        // Completed by the time that queued Pause reaches Docker, which then answers 409 Conflict
+        // ("container is not running") - simulated here via OnPause throwing. Before the fix,
+        // RunIsolated's catch-all used a plain Raise(Failed), so this unrelated race silently turned
+        // an already-Completed workload's reported status into Failed (WorkloadStatusUpdateService,
+        // Backend API, applies whatever status arrives last with no ordering guard of its own).
+        var workloadId = Guid.NewGuid();
+        var containers = new FakeContainerOperations
+        {
+            OnCreate = _ => new CreateContainerResponse { ID = "container-1" },
+            OnWait = _ => new ContainerWaitResponse { StatusCode = 0 }, // exits cleanly, almost immediately
+            OnPause = _ => throw new Docker.DotNet.DockerApiException(
+                System.Net.HttpStatusCode.Conflict, "container container-1 is not running"),
+        };
+        var sut = CreateSut(containers);
+        var events = new List<StatusChangedEvent>();
+        sut.StatusChanged += (_, e) => events.Add(e);
+
+        await sut.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
+        Assert.Contains(events, e => e.StatusCode == StatusCode.Completed); // exited before Pause was even tried
+
+        await sut.PauseAsync(workloadId, CancellationToken.None);
+
+        Assert.DoesNotContain(events, e => e.StatusCode == StatusCode.Failed);
+        Assert.Single(events, e => e.StatusCode is StatusCode.Completed or StatusCode.Failed);
+    }
+
+    [Fact]
     public async Task PublicConstructor_WiresARealExecutionDatabaseProvisioner()
     {
         // Covers the DI-facing constructor overload (the internal 4-arg one used by every other test in
