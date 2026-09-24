@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using Contracts;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using StatusCode = Contracts.StatusCode;
 
 namespace ExecutionController.Execution;
@@ -9,13 +10,26 @@ namespace ExecutionController.Execution;
 /// <summary>
 /// Pauses and resumes each workload according to its ExecutionWindows (P.1), using only IWorkloadExecutor.
 ///
-/// Each registered workload has its own loop that sleeps until its next window boundary. Windows are
-/// merged and sorted once in Register.
+/// One lightweight loop per registered workload sleeps (via TimeProvider-backed Task.Delay) exactly
+/// until that workload's next window boundary, instead of a single loop periodically re-scanning every
+/// workload — the overhead this causes is O(1) per actual state change instead of O(workload count) per
+/// fixed tick, and a workload sitting idle for hours between windows costs nothing but one pending timer.
+/// A workload's own windows never change after Register, so they are merged/sorted once up front.
+///
+/// Overrun (changed 24/09/2026): a workload still going when its LAST window ends is no longer paused
+/// there - with no later window, nothing would ever resume it, and it sat "paused" forever. It now keeps
+/// running (resumed if it was paused), and every OverrunReportIntervalSeconds its self-reported progress
+/// is sent as a running StatusChangedEvent (<see cref="StatusReported"/>) so Backend API can re-estimate
+/// when it will finish.
 /// </summary>
 public sealed class ExecutionWindowScheduler : BackgroundService
 {
+    internal const string OverrunStatusText = "Running past its planned windows";
+
     private readonly IWorkloadExecutor _executor;
     private readonly TimeProvider _timeProvider;
+    private readonly IWorkloadProgressReader _progressReader;
+    private readonly TimeSpan _overrunReportInterval;
     private readonly ILogger<ExecutionWindowScheduler> _logger;
 
     private readonly ConcurrentDictionary<Guid, string> _statusByWorkload = new();
@@ -27,13 +41,22 @@ public sealed class ExecutionWindowScheduler : BackgroundService
     public ExecutionWindowScheduler(
         IWorkloadExecutor executor,
         TimeProvider timeProvider,
+        IWorkloadProgressReader progressReader,
+        IOptions<ExecutionWindowSchedulerOptions> options,
         ILogger<ExecutionWindowScheduler> logger)
     {
         _executor = executor;
         _timeProvider = timeProvider;
+        _progressReader = progressReader;
+        _overrunReportInterval = TimeSpan.FromSeconds(options.Value.OverrunReportIntervalSeconds);
         _logger = logger;
         _executor.StatusChanged += OnStatusChanged;
     }
+
+    /// <summary>Status reports that aren't a container state change (those come from
+    /// IWorkloadExecutor.StatusChanged) - currently only the periodic overrun progress report.
+    /// ExecutionControllerHostedService relays these to Backend API like any other status event.</summary>
+    public event EventHandler<StatusChangedEvent>? StatusReported;
 
     /// <summary>
     /// Starts the workload's loop after its container was created. Evaluates immediately, so a workload
@@ -83,7 +106,9 @@ public sealed class ExecutionWindowScheduler : BackgroundService
 
                 if (nextBoundaryUtc is null)
                 {
-                    return; // past every window
+                    // past every window - no further transitions, just keep reporting progress until it ends
+                    await ReportOverrunAsync(workloadId, ct);
+                    return;
                 }
 
                 var delay = nextBoundaryUtc.Value - _timeProvider.GetUtcNow();
@@ -103,6 +128,33 @@ public sealed class ExecutionWindowScheduler : BackgroundService
             {
                 cts.Dispose();
             }
+        }
+    }
+
+    private async Task ReportOverrunAsync(Guid workloadId, CancellationToken ct)
+    {
+        _logger.LogInformation("Workload {WorkloadId} is still running after its last planned window", workloadId);
+
+        while (!ct.IsCancellationRequested)
+        {
+            if (!_statusByWorkload.TryGetValue(workloadId, out var status) || status != StatusCode.Running)
+            {
+                return; // terminal (OnStatusChanged also cancels ct), or a resume that never took effect
+            }
+
+            try
+            {
+                var progress = await _progressReader.ReadProgressPercentAsync(workloadId, ct);
+                StatusReported?.Invoke(this, new StatusChangedEvent(
+                    workloadId, StatusCode.Running, OverrunStatusText, _timeProvider.GetUtcNow(), progress));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Same R.2 backstop as ApplyAsync: a failed report must never end this workload's loop.
+                _logger.LogError(ex, "Overrun progress report failed for workload {WorkloadId}", workloadId);
+            }
+
+            await Task.Delay(_overrunReportInterval, _timeProvider, ct);
         }
     }
 
@@ -142,8 +194,10 @@ public sealed class ExecutionWindowScheduler : BackgroundService
         }
     }
 
-    /// <summary>Whether the workload should be running now and when that next changes, given merged
-    /// windows.</summary>
+    /// <summary>Given "now" and a workload's merged (disjoint, ascending) windows, returns whether it
+    /// should currently be running and the next UTC instant (if any) that answer would change at. Past
+    /// the last window (or with no windows at all) a workload should be running - it overran its plan and
+    /// is left to finish rather than paused forever - and there is no further boundary.</summary>
     internal static (bool ShouldBeRunning, DateTimeOffset? NextBoundaryUtc) Evaluate(
         DateTimeOffset now, IReadOnlyList<ExecutionWindow> mergedWindows)
     {
@@ -160,7 +214,7 @@ public sealed class ExecutionWindowScheduler : BackgroundService
             }
         }
 
-        return (false, null);
+        return (true, null);
     }
 
     /// <summary>Sorts windows by start and merges overlapping/adjacent ones.</summary>

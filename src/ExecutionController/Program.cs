@@ -52,6 +52,10 @@ builder.Services.AddSingleton<IWorkloadExecutor, DockerWorkloadExecutor>();
 
 builder.Services.AddHttpClient<ILogRepository, CouchDbLogRepository>();
 
+builder.Services.Configure<ExecutionWindowSchedulerOptions>(o =>
+    configuration.GetSection(ExecutionWindowSchedulerOptions.SectionName).Bind(o));
+builder.Services.AddSingleton<IWorkloadProgressReader, NpgsqlWorkloadProgressReader>();
+
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<ExecutionWindowScheduler>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ExecutionWindowScheduler>());

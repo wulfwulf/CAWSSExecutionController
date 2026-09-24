@@ -47,14 +47,23 @@ public class ContractsTests
     {
         var workloadId = Guid.NewGuid();
         var timestamp = DateTimeOffset.UtcNow;
-        var e = new StatusChangedEvent(workloadId, StatusCode.Paused, "paused text", timestamp);
+        var e = new StatusChangedEvent(workloadId, StatusCode.Paused, "paused text", timestamp, 12.5m);
 
-        var (deconstructedWorkloadId, statusCode, statusText, timestampUtc) = e;
+        var (deconstructedWorkloadId, statusCode, statusText, timestampUtc, progressPercent) = e;
 
         Assert.Equal(workloadId, deconstructedWorkloadId);
         Assert.Equal(StatusCode.Paused, statusCode);
         Assert.Equal("paused text", statusText);
         Assert.Equal(timestamp, timestampUtc);
+        Assert.Equal(12.5m, progressPercent);
+    }
+
+    [Fact]
+    public void StatusChangedEvent_ProgressPercent_DefaultsToNull()
+    {
+        var e = new StatusChangedEvent(Guid.NewGuid(), StatusCode.Running, "x", DateTimeOffset.UtcNow);
+
+        Assert.Null(e.ProgressPercent);
     }
 
     [Fact]

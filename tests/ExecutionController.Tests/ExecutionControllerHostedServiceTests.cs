@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Contracts;
+using ExecutionController.Execution;
 using ExecutionController.Logging;
 using ExecutionController.Tests.Fakes;
 using ExecutionController.Transport;
@@ -17,10 +18,16 @@ public sealed class ExecutionControllerHostedServiceTests
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
+    private static ExecutionWindowScheduler CreateScheduler(FakeWorkloadExecutor executor, FakeWorkloadProgressReader progress) =>
+        new(executor, TimeProvider.System, progress,
+            Options.Create(new ExecutionWindowSchedulerOptions()),
+            NullLogger<ExecutionWindowScheduler>.Instance);
+
     private static ExecutionControllerHostedService CreateSut(
         FakeWorkloadExecutor executor, string backendWebSocketUrl, int reconnectDelaySeconds = 0,
-        FakeLogRepository? logRepository = null) =>
+        FakeLogRepository? logRepository = null, ExecutionWindowScheduler? scheduler = null) =>
         new(executor,
+            scheduler ?? CreateScheduler(executor, new FakeWorkloadProgressReader()),
             Options.Create(new WebSocketTransportOptions
             {
                 BackendWebSocketUrl = backendWebSocketUrl,
@@ -137,6 +144,26 @@ public sealed class ExecutionControllerHostedServiceTests
         Assert.Equal(expectedLevel, entry.Level);
         Assert.Equal("execution-controller", entry.Source);
         Assert.Equal("boom", entry.Message);
+    }
+
+    [Fact]
+    public async Task SchedulerOverrunReports_AreRelayedToBackendApi_WithTheirProgress()
+    {
+        await using var server = new LoopbackWebSocketServer();
+        var executor = new FakeWorkloadExecutor();
+        var scheduler = CreateScheduler(executor, new FakeWorkloadProgressReader { Progress = 42m });
+        var sut = CreateSut(executor, server.WsUrl, scheduler: scheduler);
+        await sut.StartAsync(CancellationToken.None);
+        var workloadId = Guid.NewGuid();
+
+        scheduler.Register(workloadId, []); // no windows left -> overrun -> immediate progress report
+
+        var received = JsonSerializer.Deserialize<StatusChangedEvent>(await server.ReceiveTextAsync(Timeout), JsonOptions)!;
+        Assert.Equal(workloadId, received.WorkloadId);
+        Assert.Equal(StatusCode.Running, received.StatusCode);
+        Assert.Equal(42m, received.ProgressPercent);
+
+        await sut.StopAsync(new CancellationTokenSource(Timeout).Token);
     }
 
     [Fact]
