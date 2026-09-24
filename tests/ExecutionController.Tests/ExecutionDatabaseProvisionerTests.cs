@@ -16,6 +16,19 @@ public class ExecutionDatabaseProvisionerTests
         new(admin, connectionString ?? string.Empty, NullLogger.Instance);
 
     [Fact]
+    public async Task ProvisionAsync_AlsoReturnsALibpqUrl_ForTheSameRoleHostAndDatabase()
+    {
+        var sut = CreateSut(new FakeSystemDatabaseAdmin());
+        var workloadId = Guid.NewGuid();
+        var (_, roleName) = ExecutionDatabaseProvisioner.NamesFor(workloadId);
+
+        var handle = await sut.ProvisionAsync(workloadId, CancellationToken.None);
+
+        var password = new NpgsqlConnectionStringBuilder(handle.ConnectionString).Password;
+        Assert.Equal($"postgresql://{roleName}:{password}@postgres:5432/CAWSS", handle.Url);
+    }
+
+    [Fact]
     public void NamesFor_DerivesSchemaAndRoleNamesFromTheWorkloadIdsHexDigits()
     {
         var workloadId = Guid.NewGuid();

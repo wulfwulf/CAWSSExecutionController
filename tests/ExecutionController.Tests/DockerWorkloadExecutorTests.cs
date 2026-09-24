@@ -9,11 +9,56 @@ namespace ExecutionController.Tests;
 public class DockerWorkloadExecutorTests
 {
     private static DockerWorkloadExecutor CreateSut(
-        FakeContainerOperations containers, FakeExecutionDatabaseProvisioner? executionDatabaseProvisioner = null) =>
+        FakeContainerOperations containers, FakeExecutionDatabaseProvisioner? executionDatabaseProvisioner = null,
+        string? workloadNetwork = null) =>
         new(containers,
-            Options.Create(new DockerWorkloadExecutorOptions()),
+            Options.Create(new DockerWorkloadExecutorOptions { WorkloadNetwork = workloadNetwork }),
             NullLogger<DockerWorkloadExecutor>.Instance,
             executionDatabaseProvisioner ?? new FakeExecutionDatabaseProvisioner());
+
+    [Fact]
+    public async Task StartAsync_InjectsBothTheConnectionStringAndTheUrl_AndJoinsTheConfiguredWorkloadNetwork()
+    {
+        Docker.DotNet.Models.CreateContainerParameters? created = null;
+        var containers = new FakeContainerOperations
+        {
+            OnCreate = p =>
+            {
+                created = p;
+                return new Docker.DotNet.Models.CreateContainerResponse { ID = "c1" };
+            },
+        };
+        var provisioner = new FakeExecutionDatabaseProvisioner
+        {
+            OnProvision = _ => new ExecutionDatabaseHandle("Host=postgres;Username=r", "postgresql://r:p@postgres:5432/CAWSS"),
+        };
+        var sut = CreateSut(containers, provisioner, workloadNetwork: "cawss-execution-db");
+
+        await sut.StartAsync(NewStartCommand(Guid.NewGuid()), CancellationToken.None);
+
+        Assert.Contains("EXECUTION_DB_CONNECTION_STRING=Host=postgres;Username=r", created!.Env);
+        Assert.Contains("EXECUTION_DB_URL=postgresql://r:p@postgres:5432/CAWSS", created.Env);
+        Assert.Equal("cawss-execution-db", created.HostConfig.NetworkMode);
+    }
+
+    [Fact]
+    public async Task StartAsync_WithoutAConfiguredWorkloadNetwork_UsesDockersDefault()
+    {
+        Docker.DotNet.Models.CreateContainerParameters? created = null;
+        var containers = new FakeContainerOperations
+        {
+            OnCreate = p =>
+            {
+                created = p;
+                return new Docker.DotNet.Models.CreateContainerResponse { ID = "c1" };
+            },
+        };
+        var sut = CreateSut(containers);
+
+        await sut.StartAsync(NewStartCommand(Guid.NewGuid()), CancellationToken.None);
+
+        Assert.Null(created!.HostConfig.NetworkMode);
+    }
 
     private static StartCommand NewStartCommand(Guid workloadId) => new(
         workloadId,

@@ -57,12 +57,14 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
             {
                 Image = command.DockerImage,
                 Labels = new Dictionary<string, string> { ["workload-id"] = command.WorkloadId.ToString() },
-                Env = [$"EXECUTION_DB_CONNECTION_STRING={executionDatabase.ConnectionString}"],
+                Env = BuildEnv(executionDatabase),
                 HostConfig = new HostConfig
                 {
                     NanoCPUs = command.VCpu * 1_000_000_000L,
                     Memory = command.RamMb * 1024L * 1024L,
                     RestartPolicy = new RestartPolicy { Name = RestartPolicyKind.No },
+                    // null = Docker's default bridge (the old behaviour when no network is configured)
+                    NetworkMode = string.IsNullOrWhiteSpace(_options.WorkloadNetwork) ? null : _options.WorkloadNetwork,
                 },
             }, ct);
 
@@ -84,6 +86,17 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
             Raise(command.WorkloadId, StatusCode.Failed, $"Start failed: {ex.Message}");
             return new ExecutionHandle(command.WorkloadId, string.Empty);
         }
+    }
+
+    private static List<string> BuildEnv(ExecutionDatabaseHandle executionDatabase)
+    {
+        var env = new List<string> { $"EXECUTION_DB_CONNECTION_STRING={executionDatabase.ConnectionString}" };
+        if (executionDatabase.Url is not null)
+        {
+            env.Add($"EXECUTION_DB_URL={executionDatabase.Url}");
+        }
+
+        return env;
     }
 
     public Task PauseAsync(Guid workloadId, CancellationToken ct) =>
