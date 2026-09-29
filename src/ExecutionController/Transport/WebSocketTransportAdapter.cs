@@ -8,19 +8,9 @@ using Microsoft.Extensions.Options;
 namespace ExecutionController.Transport;
 
 /// <summary>
-/// Thin, send-only translation layer between the StatusChangedEvent outbox and Backend API's WebSocket
-/// hub. One instance per connection attempt. Commands arrive over the REST API (see
-/// Api/ExecutionEndpoints.cs) instead of this socket, so this adapter dispatches nothing — it only
-/// relays queued events out as JSON. Contains zero Docker knowledge and zero orchestration logic, per
-/// execution-controller-component-design.md.
-///
-/// Found 23/09/2026 from a real run: events used to be sent fire-and-forget straight from the
-/// StatusChanged handler, and the connection was only considered dead once such a send failed. After a
-/// Backend API restart the socket still reported Open (nothing was receiving, so the close was never
-/// observed), the next Running/Completed events were written into the dead socket and dropped, and the
-/// workload stayed "scheduled" in Backend API forever. Now an event is only removed from the outbox
-/// (owned by ExecutionControllerHostedService, which outlives each adapter) after it was actually sent,
-/// and a receive loop notices a dropped connection immediately instead of on the next send.
+/// Send-only relay from the StatusChangedEvent outbox to Backend API's WebSocket hub, one instance per
+/// connection. An event is only removed from the outbox after it was sent, and a receive loop detects a
+/// dropped connection immediately.
 /// </summary>
 public sealed class WebSocketTransportAdapter : IAsyncDisposable
 {
@@ -43,16 +33,14 @@ public sealed class WebSocketTransportAdapter : IAsyncDisposable
 
     public async Task ConnectAsync(CancellationToken ct)
     {
-        // Placeholder auth (ADR-0002 #1): shared secret sent as a handshake header. Pending a human
-        // decision on whether this stays, or becomes a Keycloak service-account client-credentials grant.
+        // Placeholder auth (ADR-0002 #1): shared secret as a handshake header.
         _socket.Options.SetRequestHeader("X-Execution-Controller-Secret", _options.SharedSecret);
         await _socket.ConnectAsync(new Uri(_options.BackendWebSocketUrl), ct);
     }
 
     /// <summary>
-    /// Drains the outbox over this connection until the connection drops (returns normally) or
-    /// <paramref name="ct"/> is cancelled (throws OperationCanceledException). The hosted service that
-    /// owns this adapter reconnects once this returns; anything not yet sent stays in the outbox.
+    /// Drains the outbox until the connection drops (returns) or <paramref name="ct"/> is cancelled
+    /// (throws OperationCanceledException). Unsent events stay in the outbox.
     /// </summary>
     public async Task RunAsync(CancellationToken ct)
     {
@@ -69,15 +57,14 @@ public sealed class WebSocketTransportAdapter : IAsyncDisposable
         }
         catch (OperationCanceledException)
         {
-            // the other half of this connection being torn down by connectionCts above - expected.
+            // Expected: the other half was cancelled via connectionCts.
         }
 
         ct.ThrowIfCancellationRequested();
     }
 
     /// <summary>
-    /// The hub never sends anything, but a pending ReceiveAsync is the only way a ClientWebSocket ever
-    /// observes the remote side closing or disappearing - without it, State stays Open indefinitely.
+    /// A pending ReceiveAsync is the only way a ClientWebSocket notices the remote side closing.
     /// </summary>
     private async Task ReceiveUntilClosedAsync(CancellationToken ct)
     {
@@ -104,8 +91,7 @@ public sealed class WebSocketTransportAdapter : IAsyncDisposable
     {
         while (await _outbox.WaitToReadAsync(ct))
         {
-            // Peek, send, then remove - so an event whose send fails is retried on the next connection
-            // instead of being lost. Only one adapter (i.e. one reader) exists at a time.
+            // Peek, send, then remove, so a failed send is retried on the next connection.
             if (!_outbox.TryPeek(out var statusChangedEvent))
             {
                 continue;

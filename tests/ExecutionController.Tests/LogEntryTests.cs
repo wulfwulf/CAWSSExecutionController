@@ -2,8 +2,7 @@ using ExecutionController.Logging;
 
 namespace ExecutionController.Tests;
 
-/// <summary>Covers LogEntry's compiler-generated record members, same reasoning as ContractsTests
-/// for StatusChangedEvent.</summary>
+/// <summary>LogEntry's value equality and formatting.</summary>
 public class LogEntryTests
 {
     [Fact]

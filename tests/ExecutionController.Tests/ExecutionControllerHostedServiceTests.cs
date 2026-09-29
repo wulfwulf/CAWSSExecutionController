@@ -9,11 +9,8 @@ using Microsoft.Extensions.Options;
 namespace ExecutionController.Tests;
 
 /// <summary>
-/// ExecutionControllerHostedService owns the WebSocket connection's lifetime: (re)connect with
-/// backoff, wait while connected, retry on disconnect (see its own doc comment). These tests drive it
-/// through the real BackgroundService lifecycle (StartAsync/StopAsync/ExecuteTask) rather than calling
-/// the protected ExecuteAsync directly (the class is sealed, so it can't be subclassed for that), using
-/// LoopbackWebSocketServer for the success path and a refused local port for the failure/retry path.
+/// Drives the service through StartAsync/StopAsync, with LoopbackWebSocketServer for successful
+/// connections and a refused local port for retries.
 /// </summary>
 public sealed class ExecutionControllerHostedServiceTests
 {
@@ -37,17 +34,13 @@ public sealed class ExecutionControllerHostedServiceTests
     [Fact]
     public async Task StartAsync_WhenConnectionIsRefused_RetriesWithoutCrashing_AndStopsOnCancellation()
     {
-        // A freshly-released loopback port refuses the connection promptly (unlike some low/privileged
-        // ports, which some platforms silently filter instead of refusing), exercising the generic
-        // catch(Exception) + reconnect-delay branch a few times before we stop the service.
+        // A free loopback port refuses promptly, exercising the catch and reconnect delay.
         var refusedPort = LoopbackWebSocketServer.GetFreeLoopbackPort();
         var executor = new FakeWorkloadExecutor();
         var sut = CreateSut(executor, $"ws://127.0.0.1:{refusedPort}/refused", reconnectDelaySeconds: 0);
 
         await sut.StartAsync(CancellationToken.None);
-        // A refused ClientWebSocket connect on loopback takes ~2s to fail on this platform (measured),
-        // so this waits comfortably past that for at least one full failed-connect/catch/retry cycle
-        // before stopping.
+        // A refused connect takes about 2s; wait for at least one full retry cycle.
         await Task.Delay(TimeSpan.FromSeconds(3));
         var stopException = await Record.ExceptionAsync(() => sut.StopAsync(new CancellationTokenSource(Timeout).Token));
 
@@ -59,11 +52,8 @@ public sealed class ExecutionControllerHostedServiceTests
     [Fact]
     public async Task StartAsync_WhenTheActiveConnectionFaults_ReturnsFromTheWaitLoopAndRetries()
     {
-        // RunAsync returns *normally* (not by throwing) once the adapter notices the connection dropped
-        // - a different code path from the OperationCanceledException-on-stop case covered by
-        // StartAsync_ConnectsSuccessfully_ThenStopsCleanlyOnCancellation. Forcing that here also
-        // exercises the reconnect attempt that follows, which then gets cancelled by StopAsync since
-        // this fake server only ever accepts one connection.
+        // A dropped connection makes RunAsync return normally, followed by a reconnect attempt that
+        // StopAsync cancels.
         await using var server = new LoopbackWebSocketServer();
         var executor = new FakeWorkloadExecutor();
         var sut = CreateSut(executor, server.WsUrl, reconnectDelaySeconds: 0);
@@ -75,8 +65,7 @@ public sealed class ExecutionControllerHostedServiceTests
         executor.RaiseStatusChanged(new Contracts.StatusChangedEvent(
             Guid.NewGuid(), Contracts.StatusCode.Running, "x", DateTimeOffset.UtcNow));
 
-        // Give the adapter time to notice and fall through, and the subsequent reconnect attempt time
-        // to start (and then hang, since nothing accepts it).
+        // Let the adapter notice and the reconnect attempt start.
         await Task.Delay(1500);
         var stopException = await Record.ExceptionAsync(() => sut.StopAsync(new CancellationTokenSource(Timeout).Token));
 
@@ -106,8 +95,7 @@ public sealed class ExecutionControllerHostedServiceTests
     [Fact]
     public async Task StatusChanged_RaisedBeforeAnyConnection_IsDeliveredOnceConnected()
     {
-        // Regression (23/09/2026): events raised while Backend API was unreachable used to be dropped,
-        // leaving workloads stuck in "scheduled". They must now be queued and sent after (re)connecting.
+        // Events raised while Backend API is unreachable are queued and sent after connecting.
         await using var server = new LoopbackWebSocketServer();
         var executor = new FakeWorkloadExecutor();
         var sut = CreateSut(executor, server.WsUrl);

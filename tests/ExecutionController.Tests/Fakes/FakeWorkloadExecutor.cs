@@ -4,10 +4,7 @@ using ExecutionController.Execution;
 namespace ExecutionController.Tests.Fakes;
 
 /// <summary>
-/// Hand-written fake IWorkloadExecutor - the transport-independent boundary from CLAUDE.md §9. Used by
-/// both the Api tests (to verify ExecutionEndpoints calls straight through, no business logic) and the
-/// Transport tests (to verify the WebSocket adapter only translates StatusChanged events, with zero
-/// Docker knowledge).
+/// Fake IWorkloadExecutor that records calls and can raise StatusChanged.
 /// </summary>
 public sealed class FakeWorkloadExecutor : IWorkloadExecutor
 {

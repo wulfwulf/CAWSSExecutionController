@@ -1,5 +1,4 @@
 using System.Runtime.CompilerServices;
 
-// Lets the tests project construct DockerWorkloadExecutor with a fake IExecutionDatabaseProvisioner
-// without widening the production (DI-facing) public constructor.
+// Lets the tests use internal constructors and members.
 [assembly: InternalsVisibleTo("ExecutionController.Tests")]

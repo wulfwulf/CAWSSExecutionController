@@ -3,11 +3,7 @@ using Contracts;
 namespace ExecutionController.Tests;
 
 /// <summary>
-/// Contracts are plain records, but reportgenerator still counts their compiler-generated
-/// Equals/GetHashCode/ToString/deconstruct members as coverable lines. StatusChangedEvent was the one
-/// gap (80%) left in this project - these tests exercise record value-equality and formatting for it,
-/// which is itself meaningful: Backend API's WebSocket hub and this project's own tests both rely on
-/// StatusChangedEvent comparing by value (e.g. `Assert.Single(events, e => e.WorkloadId == id)`).
+/// StatusChangedEvent's value equality and formatting, which callers rely on.
 /// </summary>
 public class ContractsTests
 {

@@ -25,9 +25,7 @@ builder.Services.Configure<WebSocketTransportOptions>(o =>
 builder.Services.Configure<DockerWorkloadExecutorOptions>(o =>
     configuration.GetSection(DockerWorkloadExecutorOptions.SectionName).Bind(o));
 
-// Per-workload Execution Database: a schema + role inside the SAME System Database Postgres server
-// Backend API uses (architects' decision, 22/09/2026 - no longer a separately spawned Postgres
-// container). Reuses the exact env var name Backend API's own Postgres connection uses.
+// Per-workload Execution Database: a schema and role on Backend API's Postgres server (same env var).
 builder.Services.Configure<ExecutionDatabaseProvisionerOptions>(o =>
 {
     o.SystemDatabaseConnectionString = configuration["POSTGRES_CONNECTION_STRING"]
@@ -42,8 +40,7 @@ builder.Services.Configure<CouchDbOptions>(o =>
     o.DatabaseName = configuration["COUCHDB_DATABASE_NAME"] ?? o.DatabaseName;
 });
 
-// DOCKER_HOST (env-vars.md) is optional; Docker.DotNet defaults to the local platform socket/pipe when
-// no URI is given, which is the common case for a self-hosted Linux Docker host (CLAUDE.md §2).
+// DOCKER_HOST is optional; Docker.DotNet defaults to the local socket.
 var dockerHost = configuration["DOCKER_HOST"];
 var dockerClient = string.IsNullOrWhiteSpace(dockerHost)
     ? new DockerClientConfiguration().CreateClient()

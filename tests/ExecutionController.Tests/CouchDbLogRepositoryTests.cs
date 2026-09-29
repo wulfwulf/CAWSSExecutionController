@@ -7,12 +7,7 @@ using Microsoft.Extensions.Options;
 namespace ExecutionController.Tests;
 
 /// <summary>
-/// CouchDbLogRepository talks to CouchDB over plain HTTP (no CouchDB client NuGet, per CLAUDE.md §10
-/// rule 7). These tests fake the HttpMessageHandler underneath a real HttpClient instead of hitting a
-/// live CouchDB instance - per the task's "inject/fake the HttpClient" guidance. Also covers the
-/// "a logging failure must never break workload execution" contract called out in the class's own
-/// doc comment, which is itself an R.2-flavoured isolation guarantee even though CouchDB logging is
-/// diagnostic rather than part of the workload lifecycle itself.
+/// Tests against a fake HttpMessageHandler, including that a logging failure never throws.
 /// </summary>
 public class CouchDbLogRepositoryTests
 {
@@ -81,8 +76,7 @@ public class CouchDbLogRepositoryTests
     [Fact]
     public async Task WriteAsync_WhenDatabaseAlreadyExists_TreatsPreconditionFailedAsEnsured()
     {
-        // CouchDB returns 412 Precondition Failed when PUT-ing a database that's already there - the
-        // comment in the source explicitly says this counts as success, not a retry-worthy failure.
+        // 412 on the database PUT (already exists) counts as success.
         var handler = new FakeHttpMessageHandler
         {
             OnSend = req => req.Method == HttpMethod.Put
@@ -133,11 +127,7 @@ public class CouchDbLogRepositoryTests
     [Fact]
     public async Task WriteAsync_WhenTwoWritesRaceToEnsureTheDatabase_OnlyOnePutIsEverSent()
     {
-        // EnsureDatabaseExistsAsync double-checks _databaseEnsured after acquiring the lock, precisely
-        // to handle two concurrent WriteAsync calls both passing the initial unlocked check before
-        // either finishes ensuring the database. This holds the first PUT "in flight" behind a gate so
-        // the second WriteAsync call is forced through the inner (locked) double-check instead of the
-        // outer one.
+        // Holds the first PUT in flight so the second call reaches the re-check inside the lock.
         var gate = new TaskCompletionSource<HttpResponseMessage>();
         var handler = new FakeHttpMessageHandler
         {
@@ -150,7 +140,7 @@ public class CouchDbLogRepositoryTests
         await WaitUntilAsync(() => handler.Requests.Any(r => r.Method == HttpMethod.Put));
 
         var secondWrite = sut.WriteAsync(NewEntry("wl-2"), CancellationToken.None);
-        await Task.Delay(50); // give the second call time to pass the outer check and block on the lock
+        await Task.Delay(50); // let the second call block on the lock
 
         gate.SetResult(new HttpResponseMessage(HttpStatusCode.Created));
         await Task.WhenAll(firstWrite, secondWrite);
@@ -178,8 +168,7 @@ public class CouchDbLogRepositoryTests
     [Fact]
     public async Task WriteAsync_WhenHttpClientThrows_IsolatesTheFailureAndDoesNotThrow()
     {
-        // A CouchDB outage must never break workload execution - WriteAsync is fire-and-forget from the
-        // transport adapter's point of view, so any transport-level exception must be swallowed here.
+        // A CouchDB outage must not throw.
         var handler = new FakeHttpMessageHandler
         {
             OnSend = _ => throw new HttpRequestException("connection refused"),

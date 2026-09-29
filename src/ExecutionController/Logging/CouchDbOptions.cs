@@ -4,8 +4,7 @@ public sealed class CouchDbOptions
 {
     public const string SectionName = "CouchDb";
 
-    /// <summary>COUCHDB_URL — ONE CouchDB instance shared with Backend API (env-vars.md, changed
-    /// 16/09/2026 from separate instances). DatabaseName is what keeps the two services apart.</summary>
+    /// <summary>COUCHDB_URL, the instance shared with Backend API. DatabaseName separates the services.</summary>
     public string Url { get; set; } = string.Empty;
 
     public string Username { get; set; } = string.Empty;

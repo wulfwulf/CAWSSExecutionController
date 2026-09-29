@@ -97,10 +97,7 @@ public class DockerWorkloadExecutorTests
     [Fact]
     public async Task StartAsync_OnSuccess_RaisesRunningWithinOneMinuteOfCompletion()
     {
-        // Logic-level approximation of P.1 (±1 minute precision): the StatusChanged event must be
-        // raised synchronously as part of the call, not via a delayed/polling mechanism, so the
-        // reported timestamp is always within seconds — well inside the ±1 minute budget — of the
-        // actual state change.
+        // P.1: StatusChanged is raised synchronously as part of the call.
         var containers = new FakeContainerOperations();
         var sut = CreateSut(containers);
         StatusChangedEvent? received = null;
@@ -118,8 +115,7 @@ public class DockerWorkloadExecutorTests
     [Fact]
     public async Task PauseThenResume_ReuseTheSameContainer_NeverRecreatingIt()
     {
-        // R.1: resuming a paused workload must reuse the same container/volume rather than
-        // destroying and recreating it, so the workload's own checkpoint state on disk survives.
+        // R.1: resume reuses the same container, so the workload's state survives.
         var createCount = 0;
         string? pausedContainerId = null;
         string? unpausedContainerId = null;
@@ -148,9 +144,7 @@ public class DockerWorkloadExecutorTests
     [Fact]
     public async Task StartAsync_ProvisionsExecutionDatabase_AndInjectsConnectionStringIntoWorkloadContainer()
     {
-        // component-design.md's Execution Database section: provisioned alongside the workload
-        // container, and its connection string is injected as EXECUTION_DB_CONNECTION_STRING — never
-        // exposed any other way (e.g. never returned in ExecutionHandle).
+        // The connection string is only injected as EXECUTION_DB_CONNECTION_STRING, never returned.
         var workloadId = Guid.NewGuid();
         var executionDatabaseProvisioner = new FakeExecutionDatabaseProvisioner
         {
@@ -168,12 +162,7 @@ public class DockerWorkloadExecutorTests
     [Fact]
     public async Task PauseThenResume_NeverReprovisionsTheExecutionDatabase()
     {
-        // R.1: pause/resume must never touch the workload's persistent data. The container-reuse
-        // test above (PauseThenResume_ReuseTheSameContainer_NeverRecreatingIt) covers the container
-        // side; this covers the other half - the Execution Database schema/role a workload's own
-        // program writes its checkpoints to must be provisioned exactly once, at Start, and never
-        // re-provisioned by Pause/Resume (a second ProvisionAsync call would risk re-running
-        // CREATE SCHEMA/CREATE ROLE against data that's already there).
+        // R.1: the Execution Database is provisioned once at Start, never again by Pause/Resume.
         var executionDatabaseProvisioner = new FakeExecutionDatabaseProvisioner
         {
             OnProvision = _ => new ExecutionDatabaseHandle("Host=127.0.0.1"),
@@ -197,9 +186,7 @@ public class DockerWorkloadExecutorTests
     [Fact]
     public async Task PauseAsync_OnlyEverOperatesOnTheWorkloadsOwnTrackedContainer()
     {
-        // Execution Database is now a Postgres schema (22/09/2026), not a Docker container, so it can
-        // no longer be accidentally paused - this now just guards that Pause touches only the id
-        // tracked for this workload, not some other id.
+        // Pause only touches this workload's container.
         var workloadId = Guid.NewGuid();
         var executionDatabaseProvisioner = new FakeExecutionDatabaseProvisioner
         {

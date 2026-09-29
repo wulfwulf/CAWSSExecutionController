@@ -11,9 +11,7 @@ COPY src/Contracts/ src/Contracts/
 COPY src/ExecutionController/ src/ExecutionController/
 RUN dotnet publish src/ExecutionController/ExecutionController.csproj -c Release -o /app/publish --no-restore
 
-# Microsoft.NET.Sdk.Web (C4-diagram revision, 15/09/2026): Execution Controller hosts its own small
-# REST API (contracts.md) alongside the outgoing WebSocket client, so it needs the ASP.NET Core shared
-# framework, not just the plain runtime image.
+# ASP.NET Core runtime, since Execution Controller hosts a REST API (contracts.md).
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
 WORKDIR /app
 COPY --from=build /app/publish .

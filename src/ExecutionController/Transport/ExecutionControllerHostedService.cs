@@ -9,13 +9,9 @@ using Microsoft.Extensions.Options;
 namespace ExecutionController.Transport;
 
 /// <summary>
-/// Owns the WebSocket connection's lifetime: (re)connect with backoff, relay while connected, and try
-/// again on disconnect. Also owns the StatusChangedEvent outbox, which outlives every individual
-/// connection: events raised while Backend API is unreachable (restart, network blip, reconnect delay)
-/// are queued here and delivered in order once the next connection is up, instead of being dropped.
-/// Contains no orchestration or protocol logic itself — that lives in WebSocketTransportAdapter and
-/// DockerWorkloadExecutor respectively. No command receive loop is needed: commands arrive via the REST
-/// API (Api/ExecutionEndpoints.cs), and this socket carries only outgoing status events.
+/// Owns the WebSocket connection: connects with backoff, relays events and reconnects on disconnect.
+/// Also owns the StatusChangedEvent outbox, which outlives each connection, so events raised while
+/// Backend API is unreachable are delivered in order later. Commands arrive via the REST API.
 /// </summary>
 public sealed class ExecutionControllerHostedService : BackgroundService
 {
@@ -94,7 +90,7 @@ public sealed class ExecutionControllerHostedService : BackgroundService
         }
         catch (Exception ex)
         {
-            // A CouchDB hiccup must never escape into the executor's StatusChanged invocation (R.2).
+            // R.2: a CouchDB failure must not escape into the executor's StatusChanged invocation.
             _logger.LogWarning(ex, "Failed to write status log entry for workload {WorkloadId}", statusChangedEvent.WorkloadId);
         }
     }

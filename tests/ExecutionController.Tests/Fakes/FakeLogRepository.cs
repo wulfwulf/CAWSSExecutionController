@@ -3,8 +3,7 @@ using ExecutionController.Logging;
 
 namespace ExecutionController.Tests.Fakes;
 
-/// <summary>Hand-written fake ILogRepository - avoids a real CouchDB instance for tests that only
-/// care about the Transport layer mirroring StatusChanged events into the log.</summary>
+/// <summary>In-memory fake of ILogRepository.</summary>
 public sealed class FakeLogRepository : ILogRepository
 {
     public ConcurrentQueue<LogEntry> WrittenEntries { get; } = new();

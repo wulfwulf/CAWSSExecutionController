@@ -8,11 +8,7 @@ using Microsoft.Extensions.Options;
 namespace ExecutionController.Tests;
 
 /// <summary>
-/// Additional DockerWorkloadExecutor coverage kept in a separate file from
-/// DockerWorkloadExecutorTests.cs (per the task's instruction not to touch that file) - covers
-/// StopAsync, the background exit-watcher's two real-exit branches (WatchForExitAsync only had its
-/// failure/catch path covered before), the "terminal status reported exactly once" guarantee the
-/// class's own doc comment calls out, and the public (DI-facing) constructor overload.
+/// StopAsync, the exit watcher, the "terminal status exactly once" guarantee and the public constructor.
 /// </summary>
 public class DockerWorkloadExecutorAdditionalTests
 {
@@ -77,9 +73,7 @@ public class DockerWorkloadExecutorAdditionalTests
     [Fact]
     public async Task StopAsync_CalledTwice_ReportsTerminalStatusExactlyOnce()
     {
-        // R.3: status must be reported correctly, and the class's own contract is "exactly once" for
-        // a terminal status - a duplicate StopAsync call (e.g. a retried command from Backend API)
-        // must not produce a second, redundant Completed event.
+        // R.3: a repeated StopAsync call must not raise a second Completed event.
         var containers = new FakeContainerOperations { OnCreate = _ => new CreateContainerResponse { ID = "container-1" } };
         var sut = CreateSut(containers);
         var workloadId = Guid.NewGuid();
@@ -153,14 +147,8 @@ public class DockerWorkloadExecutorAdditionalTests
     [Fact]
     public async Task PauseAsync_FailingAfterTheContainerAlreadyExited_DoesNotOverwriteTheEarlierCompletedStatus()
     {
-        // Real bug, found 23/09/2026: ExecutionWindowScheduler queues a PauseAsync call right after
-        // Start whenever a workload starts outside its first window. For a container that finishes
-        // almost immediately (a trivial test image), WatchForExitAsync can already have reported
-        // Completed by the time that queued Pause reaches Docker, which then answers 409 Conflict
-        // ("container is not running") - simulated here via OnPause throwing. Before the fix,
-        // RunIsolated's catch-all used a plain Raise(Failed), so this unrelated race silently turned
-        // an already-Completed workload's reported status into Failed (WorkloadStatusUpdateService,
-        // Backend API, applies whatever status arrives last with no ordering guard of its own).
+        // A Pause failing (409) after the container already exited and reported Completed must not
+        // raise a Failed event.
         var workloadId = Guid.NewGuid();
         var containers = new FakeContainerOperations
         {
@@ -174,7 +162,7 @@ public class DockerWorkloadExecutorAdditionalTests
         sut.StatusChanged += (_, e) => events.Add(e);
 
         await sut.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
-        Assert.Contains(events, e => e.StatusCode == StatusCode.Completed); // exited before Pause was even tried
+        Assert.Contains(events, e => e.StatusCode == StatusCode.Completed); // exited before the Pause
 
         await sut.PauseAsync(workloadId, CancellationToken.None);
 
@@ -185,15 +173,8 @@ public class DockerWorkloadExecutorAdditionalTests
     [Fact]
     public async Task PublicConstructor_WiresARealExecutionDatabaseProvisioner()
     {
-        // Covers the DI-facing constructor overload (the internal 4-arg one used by every other test in
-        // this project is only reachable via InternalsVisibleTo) - it must wire up a real
-        // ExecutionDatabaseProvisioner rather than leaving that dependency null. A real provisioner talks
-        // to Postgres for real (Execution Database is now a schema/role in the System Database, not a
-        // spawned Docker container - 22/09/2026), which isn't available in a unit test, so this points it
-        // at a loopback address that refuses the connection immediately and checks the resulting failure
-        // is handled gracefully (Failed status, not an unobserved exception) - that still proves the
-        // dependency is really wired, not null (a null dependency would throw NullReferenceException
-        // instead of reaching a connection attempt at all).
+        // The public constructor wires a real ExecutionDatabaseProvisioner. Pointed at a refused
+        // loopback address, the start must end as Failed rather than throw.
         var containers = new FakeContainerOperations();
         var refusedPort = LoopbackWebSocketServer.GetFreeLoopbackPort();
         var sut = new DockerWorkloadExecutor(

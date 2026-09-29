@@ -10,11 +10,7 @@ using Microsoft.Extensions.Options;
 namespace ExecutionController.Tests;
 
 /// <summary>
-/// WebSocketTransportAdapter is the thin send-only translation layer described in CLAUDE.md §9's
-/// mitigation: it must have zero Docker/orchestration knowledge, only relay queued StatusChangedEvents
-/// onto the wire. Tested against a real loopback WebSocket server (LoopbackWebSocketServer, built from
-/// BCL types only) instead of a live Backend API, with a plain Channel standing in for the outbox that
-/// ExecutionControllerHostedService owns.
+/// Tests against LoopbackWebSocketServer, with a plain Channel as the outbox.
 /// </summary>
 public sealed class WebSocketTransportAdapterTests
 {
@@ -72,8 +68,7 @@ public sealed class WebSocketTransportAdapterTests
     [Fact]
     public async Task RunAsync_ReturnsNormally_WhenTheServerDropsTheConnection_EvenWithNothingToSend()
     {
-        // The actual bug (23/09/2026): with nothing receiving, a dropped connection was only noticed on
-        // the next send - which then lost that event. RunAsync must notice on its own.
+        // RunAsync notices a dropped connection without a send.
         await using var server = new LoopbackWebSocketServer();
         var adapter = CreateSut(Channel.CreateUnbounded<StatusChangedEvent>(), server.WsUrl);
         await adapter.ConnectAsync(CancellationToken.None);
@@ -146,9 +141,7 @@ public sealed class WebSocketTransportAdapterTests
     [Fact]
     public async Task DisposeAsync_WhenCloseFails_SwallowsTheException()
     {
-        // The DisposeAsync doc comment calls this "best-effort close during shutdown" - if the
-        // connection is already broken, CloseAsync throwing must not prevent cleanup or escape to the
-        // caller (this runs during host shutdown, so it must never itself become a crash).
+        // DisposeAsync on a broken connection must not throw.
         await using var server = new LoopbackWebSocketServer();
         var adapter = CreateSut(Channel.CreateUnbounded<StatusChangedEvent>(), server.WsUrl);
         await adapter.ConnectAsync(CancellationToken.None);

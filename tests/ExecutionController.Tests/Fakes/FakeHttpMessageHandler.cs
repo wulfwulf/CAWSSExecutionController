@@ -3,9 +3,7 @@ using System.Net;
 namespace ExecutionController.Tests.Fakes;
 
 /// <summary>
-/// Hand-written fake HttpMessageHandler (BCL type, no new NuGet package) so CouchDbLogRepository's
-/// HttpClient can be tested without a real CouchDB instance on the network - the same "inject the
-/// HttpClient, fake underneath it" idea used elsewhere in the repo for Docker.DotNet.
+/// Fake HttpMessageHandler for testing CouchDbLogRepository.
 /// </summary>
 public sealed class FakeHttpMessageHandler : HttpMessageHandler
 {
@@ -16,9 +14,7 @@ public sealed class FakeHttpMessageHandler : HttpMessageHandler
     public Func<HttpRequestMessage, HttpResponseMessage> OnSend { get; set; } =
         _ => new HttpResponseMessage(HttpStatusCode.OK);
 
-    /// <summary>When set, a PUT request awaits this instead of calling <see cref="OnSend"/> - lets a
-    /// test hold a PUT "in flight" to deliberately create the race CouchDbLogRepository's
-    /// double-checked locking (EnsureDatabaseExistsAsync) is meant to handle.</summary>
+    /// <summary>When set, a PUT awaits this instead of calling <see cref="OnSend"/>, holding it in flight.</summary>
     public TaskCompletionSource<HttpResponseMessage>? PutGate { get; set; }
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

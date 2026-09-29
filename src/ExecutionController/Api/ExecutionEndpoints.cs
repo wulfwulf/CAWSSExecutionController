@@ -4,9 +4,8 @@ using ExecutionController.Execution;
 namespace ExecutionController.Api;
 
 /// <summary>
-/// The REST side of the transport (contracts.md "Backend API -> Execution Controller"). Handlers are
-/// intentionally thin: validate the shared-secret header, call straight through to IWorkloadExecutor,
-/// no business logic here — per execution-controller-component-design.md.
+/// REST endpoints for Backend API's commands (contracts.md). Handlers check the shared secret and call
+/// IWorkloadExecutor.
 /// </summary>
 public static class ExecutionEndpoints
 {
@@ -26,9 +25,7 @@ public static class ExecutionEndpoints
             var handle = await executor.StartAsync(command, ct);
             if (!string.IsNullOrEmpty(handle.ContainerId))
             {
-                // Only hand the windows to the scheduler once a container actually exists - StartAsync
-                // reports its own failure as a Failed StatusChangedEvent (see DockerWorkloadExecutor),
-                // and registering afterwards would incorrectly resurrect the workload as "running".
+                // Only registered once a container exists, so a failed start isn't resumed later.
                 scheduler.Register(command.WorkloadId, command.ExecutionWindows);
             }
 
@@ -69,8 +66,7 @@ public static class ExecutionEndpoints
         });
     }
 
-    // Same interim shared-secret mechanism as the WebSocket adapter's handshake header (ADR-0002 #1),
-    // just carried as a plain REST header now instead of a WebSocket handshake header.
+    // Shared secret header (ADR-0002 #1).
     private static bool IsAuthorized(HttpRequest request, string expectedSecret) =>
         request.Headers.TryGetValue(SharedSecretHeaderName, out var provided) && provided == expectedSecret;
 }

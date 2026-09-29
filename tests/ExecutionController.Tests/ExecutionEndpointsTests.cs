@@ -13,13 +13,7 @@ using Microsoft.Extensions.Logging;
 namespace ExecutionController.Tests;
 
 /// <summary>
-/// ExecutionEndpoints is the REST side of the transport (Backend API -> Execution Controller,
-/// CLAUDE.md §4's "Kendt uoverensstemmelse" note). Its own doc comment says handlers are "intentionally
-/// thin: validate the shared-secret header, call straight through to IWorkloadExecutor, no business
-/// logic here" - these tests verify exactly that thinness against a real (loopback, dynamic-port)
-/// Kestrel server, using FakeWorkloadExecutor instead of a live Docker daemon. No new test package is
-/// needed for this: WebApplication/Kestrel already ship as part of ExecutionController.csproj's
-/// Microsoft.NET.Sdk.Web framework reference, which flows transitively into this test project.
+/// Tests the endpoints against a real loopback Kestrel server with FakeWorkloadExecutor.
 /// </summary>
 public sealed class ExecutionEndpointsTests : IAsyncDisposable
 {
@@ -95,10 +89,7 @@ public sealed class ExecutionEndpointsTests : IAsyncDisposable
     [Fact]
     public async Task Start_WithValidSharedSecret_RegistersWindowsWithTheScheduler_SoAWorkloadStartingOutsideItsWindowGetsPausedAutomatically()
     {
-        // End-to-end regression test for the P.1 gap (backlog.md #1): ExecutionWindows used to be
-        // recorded on StartAsync and never read again. This exercises the real HTTP handler wiring
-        // (not just ExecutionWindowScheduler in isolation) to catch a regression where /start stops
-        // handing its windows to the scheduler.
+        // P.1: /start hands its windows to the scheduler.
         _client.DefaultRequestHeaders.Add(SecretHeaderName, Secret);
         var workloadId = Guid.NewGuid();
         var futureWindow = new ExecutionWindow(DateTimeOffset.UtcNow.AddHours(1), DateTimeOffset.UtcNow.AddHours(2));
@@ -107,8 +98,7 @@ public sealed class ExecutionEndpointsTests : IAsyncDisposable
         var response = await _client.PostAsJsonAsync("/api/execution/start", command);
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
-        // Register() evaluates immediately on its own fire-and-forget Task rather than being awaited by
-        // the endpoint handler, so poll briefly instead of asserting the instant the HTTP call returns.
+        // Register() evaluates on a background Task, so poll briefly.
         var deadline = DateTime.UtcNow.AddSeconds(2);
         while (_executor.PauseCalls.Count == 0 && DateTime.UtcNow < deadline)
         {
@@ -130,7 +120,7 @@ public sealed class ExecutionEndpointsTests : IAsyncDisposable
         var response = await _client.PostAsJsonAsync("/api/execution/start", command);
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
-        await Task.Delay(200); // give a wrongly-registered scheduler entry a chance to misfire
+        await Task.Delay(200); // let a wrongly registered entry misfire
         Assert.Empty(_executor.PauseCalls);
     }
 

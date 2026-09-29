@@ -2,8 +2,7 @@ using ExecutionController.Execution;
 
 namespace ExecutionController.Tests.Fakes;
 
-/// <summary>Avoids exercising real Postgres schema/role provisioning for the Execution Database in
-/// tests that only care about workload container behavior (Pause/Resume/Stop, R.2 isolation, etc.).</summary>
+/// <summary>Fake IExecutionDatabaseProvisioner for container-focused tests.</summary>
 public sealed class FakeExecutionDatabaseProvisioner : IExecutionDatabaseProvisioner
 {
     public Func<Guid, ExecutionDatabaseHandle> OnProvision { get; set; } =

@@ -7,15 +7,8 @@ using StatusCode = Contracts.StatusCode;
 namespace ExecutionController.Tests;
 
 /// <summary>
-/// ExecutionWindowScheduler is the piece NFR P.1 needs that was previously missing entirely
-/// (backlog.md #1): turning a workload's ExecutionWindows into ongoing Pause/Resume calls over its
-/// lifetime, instead of StartCommand.ExecutionWindows being recorded once and never read again.
-///
-/// MergeWindows/Evaluate are pure functions, tested directly with no timers involved. Register()'s
-/// per-workload loop is tested end to end through ManualTimeProvider.Advance() (which drives the loop's
-/// internal Task.Delay(TimeSpan, TimeProvider, CancellationToken) calls deterministically, instead of a
-/// fixed poll interval re-scanning everything) - each assertion is preceded by a short real Task.Delay
-/// to let the loop's async continuations (queued off the fake timer callback) actually run.
+/// MergeWindows/Evaluate are tested directly. Register()'s loop is driven by ManualTimeProvider.Advance(),
+/// with a short real delay before each assertion so the loop's continuations can run.
 /// </summary>
 public sealed class ExecutionWindowSchedulerTests
 {
@@ -213,7 +206,7 @@ public sealed class ExecutionWindowSchedulerTests
 
         executor.RaiseStatusChanged(new StatusChangedEvent(workloadId, StatusCode.Completed, "done", timeProvider.GetUtcNow()));
         await Task.Delay(SettleDelay);
-        timeProvider.Advance(TimeSpan.FromHours(1)); // would have resumed it, had the loop still been waiting
+        timeProvider.Advance(TimeSpan.FromHours(1)); // would resume it if the loop were still running
         await Task.Delay(SettleDelay);
 
         Assert.Empty(executor.ResumeCalls);
@@ -268,9 +261,7 @@ public sealed class ExecutionWindowSchedulerTests
         var executor = new ThrowingOnPauseWorkloadExecutor(throwingWorkload);
         var sut = CreateSut(executor, timeProvider);
 
-        // Each workload has its own independent loop/Task, so one throwing must not stop the other from
-        // being evaluated - the try/catch in ApplyAsync is a backstop even though DockerWorkloadExecutor
-        // itself never actually throws out of Pause/Resume (R.2).
+        // R.2: one workload's executor throwing must not stop another workload's loop.
         sut.Register(throwingWorkload, [new ExecutionWindow(Epoch.AddHours(1), Epoch.AddHours(2))]);
         sut.Register(healthyWorkload, [new ExecutionWindow(Epoch.AddHours(1), Epoch.AddHours(2))]);
         await Task.Delay(SettleDelay);
@@ -291,8 +282,7 @@ public sealed class ExecutionWindowSchedulerTests
         sut.Register(workloadId, [new ExecutionWindow(timeProvider.GetUtcNow().AddHours(1), timeProvider.GetUtcNow().AddHours(2))]);
         await Task.Delay(SettleDelay);
 
-        // The registered workload's loop is asleep on a ~1 hour fake-clock delay - StopAsync must still
-        // return promptly (cancellation, not the timer firing, is what wakes it).
+        // StopAsync returns promptly even while a loop sleeps on a long delay.
         var stopException = await Record.ExceptionAsync(
             () => sut.StopAsync(new CancellationTokenSource(TimeSpan.FromSeconds(5)).Token));
 

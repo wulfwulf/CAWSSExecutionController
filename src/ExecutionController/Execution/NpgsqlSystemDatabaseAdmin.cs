@@ -2,9 +2,7 @@ using Npgsql;
 
 namespace ExecutionController.Execution;
 
-/// <summary>Real ISystemDatabaseAdmin — opens a fresh admin connection per call and runs the given DDL.
-/// Not itself unit tested (a thin SDK wrapper with no branching logic), same as DockerClientConfiguration
-/// isn't - ExecutionDatabaseProvisioner's own logic is what the tests exercise, via a fake.</summary>
+/// <summary>Opens an admin connection per call and runs the DDL.</summary>
 public sealed class NpgsqlSystemDatabaseAdmin(string connectionString) : ISystemDatabaseAdmin
 {
     public async Task ExecuteAsync(string sql, CancellationToken ct)

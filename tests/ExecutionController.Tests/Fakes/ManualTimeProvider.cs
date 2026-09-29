@@ -1,12 +1,8 @@
 namespace ExecutionController.Tests.Fakes;
 
 /// <summary>
-/// Minimal controllable TimeProvider - no new NuGet package needed
-/// (Microsoft.Extensions.TimeProvider.Testing) since this is the only member ExecutionWindowScheduler
-/// actually depends on. Also implements CreateTimer so Task.Delay(TimeSpan, TimeProvider,
-/// CancellationToken) - which ExecutionWindowScheduler's per-workload loop uses to sleep until the next
-/// window boundary - is driven entirely by Advance() rather than real wall-clock time, making the
-/// scheduler's timer-per-workload design deterministically testable.
+/// TimeProvider with a settable clock. CreateTimer is implemented, so Task.Delay with this provider is
+/// driven by Advance().
 /// </summary>
 public sealed class ManualTimeProvider : TimeProvider
 {
@@ -42,9 +38,7 @@ public sealed class ManualTimeProvider : TimeProvider
         }
     }
 
-    /// <summary>Moves the fake clock forward and synchronously fires every timer now due, in due-time
-    /// order - lets a test drive ExecutionWindowScheduler's Task.Delay-based loops without waiting on
-    /// real time.</summary>
+    /// <summary>Moves the clock forward and fires every due timer, in due-time order.</summary>
     public void Advance(TimeSpan by)
     {
         List<FakeTimer> due;
