@@ -22,8 +22,8 @@ Execution Controller's own Dockerfile only copies `src/`, so this folder never e
   progress convention (backend-api `contracts.md`). If the workload runs past its last planned
   window, the Execution Controller keeps it running and reports this progress, and Backend API
   re-estimates the finish time from it. This is what actually
-  exercises R.1 ("stop/resume må aldrig ændre eller korrumpere workloadens output eller
-  persistente data") - pause/resume via `docker pause`/`unpause` needs no handling from the
+  exercises R.1 ("stopping/resuming must never change or corrupt the workload's output or
+  persistent data") - pause/resume via `docker pause`/`unpause` needs no handling from the
   workload itself (cgroup freezer), but a real stop+restart does, and this proves it round-trips.
 - Handles SIGTERM (what `StopAsync` sends before the grace-period SIGKILL) by finishing the
   current step's checkpoint write and exiting cleanly instead of being killed mid-write.
