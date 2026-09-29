@@ -17,9 +17,9 @@ public static class LogSeverity
     public const string Error = "error";
 }
 
-/// <summary>Execution Controller's own CouchDB instance (database-schema.md: "hver sin egen
-/// CouchDB-instans — ikke delt"). Used for troubleshooting/audit (R.2, R.3-verifikation), never as a
-/// source of system data.</summary>
+/// <summary>Execution Controller's own database in the shared CouchDB instance (database-schema.md: "one
+/// shared instance, two separate databases"). Used for troubleshooting/audit (R.2, R.3 verification), never
+/// as a source of system data.</summary>
 public interface ILogRepository
 {
     Task WriteAsync(LogEntry entry, CancellationToken ct);
