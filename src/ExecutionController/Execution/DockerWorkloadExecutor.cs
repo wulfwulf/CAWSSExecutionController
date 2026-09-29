@@ -63,7 +63,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
                     NanoCPUs = command.VCpu * 1_000_000_000L,
                     Memory = command.RamMb * 1024L * 1024L,
                     RestartPolicy = new RestartPolicy { Name = RestartPolicyKind.No },
-                    // null = Docker's default bridge (the old behaviour when no network is configured)
+                    // null = Docker's default bridge
                     NetworkMode = string.IsNullOrWhiteSpace(_options.WorkloadNetwork) ? null : _options.WorkloadNetwork,
                 },
             }, ct);

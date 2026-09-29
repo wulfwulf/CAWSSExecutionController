@@ -62,9 +62,7 @@ public sealed class ExecutionDatabaseProvisioner : IExecutionDatabaseProvisioner
     internal static string BuildUrl(NpgsqlConnectionStringBuilder target, string roleName, string password) =>
         $"postgresql://{Uri.EscapeDataString(roleName)}:{Uri.EscapeDataString(password)}@{target.Host}:{target.Port}/{Uri.EscapeDataString(target.Database ?? "postgres")}";
 
-    /// <summary>"N" format (no hyphens) keeps these valid, unquoted-style Postgres identifier bodies once
-    /// prefixed with a letter — Postgres identifiers can't start with a digit, and a raw Guid's string
-    /// form can.</summary>
+    /// <summary>Guid in "N" format behind a letter prefix, so the names are valid unquoted identifiers.</summary>
     internal static (string SchemaName, string RoleName) NamesFor(Guid workloadId)
     {
         var suffix = workloadId.ToString("N");

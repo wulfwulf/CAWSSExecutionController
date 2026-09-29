@@ -11,6 +11,5 @@ public interface IExecutionDatabaseProvisioner
 }
 
 /// <param name="ConnectionString">Npgsql/.NET keyword format (EXECUTION_DB_CONNECTION_STRING).</param>
-/// <param name="Url">Same target as a standard libpq `postgresql://` URL (EXECUTION_DB_URL, added
-/// 24/09/2026) - the keyword format above is .NET-specific and e.g. Python's psycopg2 rejects it.</param>
+/// <param name="Url">Same target as a libpq `postgresql://` URL (EXECUTION_DB_URL), for non-.NET clients.</param>
 public sealed record ExecutionDatabaseHandle(string ConnectionString, string? Url = null);

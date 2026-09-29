@@ -9,14 +9,11 @@ log = logging.getLogger("test-workload")
 
 TOTAL_STEPS = int(os.environ.get("TOTAL_STEPS", "60"))
 STEP_SECONDS = float(os.environ.get("STEP_SECONDS", "2"))
-# EXECUTION_DB_URL is a standard postgresql:// URL psycopg2 accepts directly; the older
-# EXECUTION_DB_CONNECTION_STRING is .NET/Npgsql keyword format, which psycopg2 rejects ("invalid dsn").
+# psycopg2 accepts EXECUTION_DB_URL; EXECUTION_DB_CONNECTION_STRING is Npgsql format.
 DB_CONN = os.environ.get("EXECUTION_DB_URL") or os.environ.get("EXECUTION_DB_CONNECTION_STRING")
 
-# Docker's pause/resume (used by Execution Controller's PauseAsync/ResumeAsync) freezes the
-# process at the cgroup level - nothing to handle here. Only a real stop (SIGTERM, sent by
-# StopAsync before the grace-period SIGKILL) needs explicit handling, so the checkpoint written
-# just before this fires can be verified as the last consistent state (R.1).
+# Docker pause/resume freezes the process, so only SIGTERM (StopAsync) needs handling, so the last
+# checkpoint can be verified as consistent (R.1).
 _shutdown = False
 
 
@@ -52,9 +49,7 @@ def _ensure_schema(conn):
             )
             """
         )
-        # Platform progress convention (backend-api contracts.md): Execution Controller reads the newest
-        # percent_complete from here when a workload runs past its planned windows, and Backend API
-        # re-estimates the finish time from it. Optional for workloads; this one reports it.
+        # Optional progress convention (backend-api contracts.md), read while the workload overruns.
         cur.execute(
             """
             CREATE TABLE IF NOT EXISTS progress (

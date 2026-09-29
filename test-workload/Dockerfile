@@ -8,8 +8,7 @@ COPY run.py .
 ENV TOTAL_STEPS=60 \
     STEP_SECONDS=2
 
-# Matches what StopAsync sends (SIGTERM, then SIGKILL after the grace period) - default anyway,
-# stated explicitly so it's not accidentally relied on.
+# Matches what StopAsync sends (SIGTERM, then SIGKILL after the grace period).
 STOPSIGNAL SIGTERM
 
 CMD ["python", "-u", "run.py"]

@@ -25,8 +25,7 @@ builder.Services.Configure<WebSocketTransportOptions>(o =>
 builder.Services.Configure<DockerWorkloadExecutorOptions>(o =>
 {
     configuration.GetSection(DockerWorkloadExecutorOptions.SectionName).Bind(o);
-    // Optional (env-vars.md): the Docker network holding only Postgres that workloads join to reach
-    // their Execution Database.
+    // Optional: the network, containing only Postgres, that workloads join.
     o.WorkloadNetwork = configuration["EXECUTION_WORKLOAD_NETWORK"] ?? o.WorkloadNetwork;
 });
 
