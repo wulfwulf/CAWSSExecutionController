@@ -1,9 +1,7 @@
 namespace ExecutionController.Execution;
 
 /// <summary>
-/// Reads how far a workload reports it has come, from the optional `progress` table in its own
-/// Execution Database schema (contracts.md, "Workload progress convention"). Used only while a workload
-/// runs past its last planned window, so Backend API can re-estimate its finish time.
+/// Reads a workload's progress from the optional `progress` table in its schema (contracts.md).
 /// </summary>
 public interface IWorkloadProgressReader
 {

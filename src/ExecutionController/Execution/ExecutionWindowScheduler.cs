@@ -10,17 +10,12 @@ namespace ExecutionController.Execution;
 /// <summary>
 /// Pauses and resumes each workload according to its ExecutionWindows (P.1), using only IWorkloadExecutor.
 ///
-/// One lightweight loop per registered workload sleeps (via TimeProvider-backed Task.Delay) exactly
-/// until that workload's next window boundary, instead of a single loop periodically re-scanning every
-/// workload — the overhead this causes is O(1) per actual state change instead of O(workload count) per
-/// fixed tick, and a workload sitting idle for hours between windows costs nothing but one pending timer.
-/// A workload's own windows never change after Register, so they are merged/sorted once up front.
+/// Each registered workload has its own loop that sleeps until its next window boundary. Windows are
+/// merged and sorted once in Register.
 ///
-/// Overrun (changed 24/09/2026): a workload still going when its LAST window ends is no longer paused
-/// there - with no later window, nothing would ever resume it, and it sat "paused" forever. It now keeps
-/// running (resumed if it was paused), and every OverrunReportIntervalSeconds its self-reported progress
-/// is sent as a running StatusChangedEvent (<see cref="StatusReported"/>) so Backend API can re-estimate
-/// when it will finish.
+/// A workload still running when its last window ends keeps running (resumed if paused), and every
+/// OverrunReportIntervalSeconds its reported progress is sent as a running StatusChangedEvent
+/// (<see cref="StatusReported"/>) so Backend API can re-estimate its finish.
 /// </summary>
 public sealed class ExecutionWindowScheduler : BackgroundService
 {
@@ -53,9 +48,8 @@ public sealed class ExecutionWindowScheduler : BackgroundService
         _executor.StatusChanged += OnStatusChanged;
     }
 
-    /// <summary>Status reports that aren't a container state change (those come from
-    /// IWorkloadExecutor.StatusChanged) - currently only the periodic overrun progress report.
-    /// ExecutionControllerHostedService relays these to Backend API like any other status event.</summary>
+    /// <summary>Status reports that aren't container state changes: the periodic overrun progress report.
+    /// Relayed to Backend API by ExecutionControllerHostedService.</summary>
     public event EventHandler<StatusChangedEvent>? StatusReported;
 
     /// <summary>
@@ -106,7 +100,7 @@ public sealed class ExecutionWindowScheduler : BackgroundService
 
                 if (nextBoundaryUtc is null)
                 {
-                    // past every window - no further transitions, just keep reporting progress until it ends
+                    // Past every window: keep reporting progress until it ends.
                     await ReportOverrunAsync(workloadId, ct);
                     return;
                 }
@@ -139,7 +133,7 @@ public sealed class ExecutionWindowScheduler : BackgroundService
         {
             if (!_statusByWorkload.TryGetValue(workloadId, out var status) || status != StatusCode.Running)
             {
-                return; // terminal (OnStatusChanged also cancels ct), or a resume that never took effect
+                return; // terminal, or the resume didn't take effect
             }
 
             try
@@ -150,7 +144,7 @@ public sealed class ExecutionWindowScheduler : BackgroundService
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                // Same R.2 backstop as ApplyAsync: a failed report must never end this workload's loop.
+                // R.2: a failed report must not end the loop.
                 _logger.LogError(ex, "Overrun progress report failed for workload {WorkloadId}", workloadId);
             }
 
@@ -194,10 +188,8 @@ public sealed class ExecutionWindowScheduler : BackgroundService
         }
     }
 
-    /// <summary>Given "now" and a workload's merged (disjoint, ascending) windows, returns whether it
-    /// should currently be running and the next UTC instant (if any) that answer would change at. Past
-    /// the last window (or with no windows at all) a workload should be running - it overran its plan and
-    /// is left to finish rather than paused forever - and there is no further boundary.</summary>
+    /// <summary>Whether the workload should be running now and when that next changes, given merged
+    /// windows. Past the last window (or without windows) it should be running, with no further boundary.</summary>
     internal static (bool ShouldBeRunning, DateTimeOffset? NextBoundaryUtc) Evaluate(
         DateTimeOffset now, IReadOnlyList<ExecutionWindow> mergedWindows)
     {

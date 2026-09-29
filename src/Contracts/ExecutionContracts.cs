@@ -21,9 +21,8 @@ public static class StatusCode
     public const string Failed = "failed";
 }
 
-/// <param name="ProgressPercent">Optional, 0-100: how far the workload itself reports it has come, read
-/// from its Execution Database's `progress` table (see contracts.md). Only sent while a workload runs past
-/// its last planned window, so Backend API can re-estimate its finish; null when not reported.</param>
+/// <param name="ProgressPercent">Optional, 0-100: progress reported by the workload (see contracts.md).
+/// Only sent while it runs past its last planned window.</param>
 public sealed record StatusChangedEvent(
     Guid WorkloadId,
     string StatusCode,

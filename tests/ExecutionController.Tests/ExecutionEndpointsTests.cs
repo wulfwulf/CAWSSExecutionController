@@ -13,13 +13,7 @@ using Microsoft.Extensions.Logging;
 namespace ExecutionController.Tests;
 
 /// <summary>
-/// ExecutionEndpoints is the REST side of the transport (Backend API -> Execution Controller,
-/// CLAUDE.md §4's "Known inconsistency" note). Its own doc comment says handlers are "intentionally
-/// thin: validate the shared-secret header, call straight through to IWorkloadExecutor, no business
-/// logic here" - these tests verify exactly that thinness against a real (loopback, dynamic-port)
-/// Kestrel server, using FakeWorkloadExecutor instead of a live Docker daemon. No new test package is
-/// needed for this: WebApplication/Kestrel already ship as part of ExecutionController.csproj's
-/// Microsoft.NET.Sdk.Web framework reference, which flows transitively into this test project.
+/// Tests the endpoints against a real loopback Kestrel server with FakeWorkloadExecutor.
 /// </summary>
 public sealed class ExecutionEndpointsTests : IAsyncDisposable
 {

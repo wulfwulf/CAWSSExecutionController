@@ -95,7 +95,7 @@ public sealed class ExecutionWindowSchedulerTests
     [Fact]
     public void Evaluate_AfterEveryWindow_ReturnsRunning_WithNoFurtherBoundary()
     {
-        // Overran its plan: left running to finish rather than paused with nothing to ever resume it.
+        // Past its plan: left running.
         var window = new ExecutionWindow(Epoch.AddHours(-2), Epoch.AddHours(-1));
 
         var (shouldBeRunning, nextBoundary) = ExecutionWindowScheduler.Evaluate(Epoch, [window]);
@@ -196,7 +196,7 @@ public sealed class ExecutionWindowSchedulerTests
     [Fact]
     public async Task WhenTheLastWindowEnds_AStillRunningWorkloadKeepsRunning_AndReportsItsProgressPeriodically()
     {
-        // Regression (24/09/2026): it used to be paused here, with no later window to ever resume it.
+        // Keeps running after its last window ends.
         var executor = new FakeWorkloadExecutor();
         var timeProvider = new ManualTimeProvider(Epoch);
         var progress = new FakeWorkloadProgressReader { Progress = 40m };

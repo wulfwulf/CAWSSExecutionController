@@ -3,9 +3,8 @@ using Npgsql;
 
 namespace ExecutionController.Execution;
 
-/// <summary>Real IWorkloadProgressReader - queries the workload's `execdb_*` schema with the same admin
-/// connection ExecutionDatabaseProvisioner uses to create it. Progress is best-effort: any failure (most
-/// commonly the workload simply never created the table) means "not reported", never an error.</summary>
+/// <summary>Queries the workload's `execdb_*` schema with the admin connection. Any failure means
+/// "not reported".</summary>
 public sealed class NpgsqlWorkloadProgressReader(
     IOptions<ExecutionDatabaseProvisionerOptions> options,
     ILogger<NpgsqlWorkloadProgressReader> logger) : IWorkloadProgressReader
@@ -23,7 +22,7 @@ public sealed class NpgsqlWorkloadProgressReader(
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
         {
-            return null; // the workload doesn't use the progress convention - fine
+            return null; // no progress reported
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -32,9 +31,7 @@ public sealed class NpgsqlWorkloadProgressReader(
         }
     }
 
-    /// <summary>Schema name is derived purely from a Guid (see ExecutionDatabaseProvisioner.NamesFor), so
-    /// interpolating it is safe. Newest row wins, so both a single upserted row and an append-only log
-    /// work.</summary>
+    /// <summary>The schema name comes from a Guid, so interpolation is safe. The newest row wins.</summary>
     internal static string BuildQuery(string schemaName) =>
         $"""SELECT percent_complete FROM "{schemaName}".progress ORDER BY updated_at DESC LIMIT 1""";
 
