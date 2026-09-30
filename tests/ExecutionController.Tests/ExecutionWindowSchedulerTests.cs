@@ -328,6 +328,29 @@ public sealed class ExecutionWindowSchedulerTests
         Assert.True(sut.ExecuteTask!.IsCompleted);
     }
 
+    [Fact]
+    public async Task StopAsync_DuringATransition_EndsTheLoop_EvenWhenTheNextBoundaryIsAlreadyDue()
+    {
+        var executor = new FakeWorkloadExecutor();
+        var timeProvider = new ManualTimeProvider(Epoch);
+        var sut = CreateSut(executor, timeProvider);
+        var workloadId = Guid.NewGuid();
+        await sut.StartAsync(CancellationToken.None);
+        await sut.ExecuteTask!;
+
+        // Shutdown lands while the pause is in flight, and by then the window has already started.
+        executor.OnPause = _ =>
+        {
+            timeProvider.SetUtcNow(Epoch.AddHours(1));
+            sut.StopAsync(CancellationToken.None).GetAwaiter().GetResult();
+        };
+        sut.Register(workloadId, [new ExecutionWindow(Epoch.AddHours(1), Epoch.AddHours(2))]);
+        await Task.Delay(SettleDelay);
+
+        Assert.Equal([workloadId], executor.PauseCalls);
+        Assert.Empty(executor.ResumeCalls);
+    }
+
     private sealed class ThrowingOnPauseWorkloadExecutor(Guid throwingWorkloadId) : IWorkloadExecutor
     {
         public List<Guid> PauseCalls { get; } = [];

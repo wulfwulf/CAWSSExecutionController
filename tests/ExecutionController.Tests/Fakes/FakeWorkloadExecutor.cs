@@ -16,6 +16,9 @@ public sealed class FakeWorkloadExecutor : IWorkloadExecutor
     public Func<StartCommand, ExecutionHandle> OnStart { get; set; } =
         command => new ExecutionHandle(command.WorkloadId, "container-" + command.WorkloadId);
 
+    /// <summary>Runs inside PauseAsync, after the call is recorded.</summary>
+    public Action<Guid>? OnPause { get; set; }
+
     public event EventHandler<StatusChangedEvent>? StatusChanged;
 
     public Task<ExecutionHandle> StartAsync(StartCommand command, CancellationToken ct)
@@ -27,6 +30,7 @@ public sealed class FakeWorkloadExecutor : IWorkloadExecutor
     public Task PauseAsync(Guid workloadId, CancellationToken ct)
     {
         PauseCalls.Add(workloadId);
+        OnPause?.Invoke(workloadId);
         return Task.CompletedTask;
     }
 

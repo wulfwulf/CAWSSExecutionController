@@ -57,16 +57,11 @@ public sealed class ExecutionWindowScheduler : BackgroundService
         _ = RunLoopAsync(workloadId, merged, cts.Token);
     }
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    // Nothing to run itself: the host cancels stoppingToken on shutdown, which stops every workload loop.
+    protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _stoppingToken = stoppingToken;
-        try
-        {
-            await Task.Delay(Timeout.InfiniteTimeSpan, stoppingToken);
-        }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-        }
+        return Task.CompletedTask;
     }
 
     private async Task RunLoopAsync(Guid workloadId, IReadOnlyList<ExecutionWindow> mergedWindows, CancellationToken ct)

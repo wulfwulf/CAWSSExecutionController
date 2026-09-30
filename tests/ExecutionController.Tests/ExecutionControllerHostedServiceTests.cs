@@ -3,6 +3,7 @@ using Contracts;
 using ExecutionController.Logging;
 using ExecutionController.Tests.Fakes;
 using ExecutionController.Transport;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -19,7 +20,7 @@ public sealed class ExecutionControllerHostedServiceTests
 
     private static ExecutionControllerHostedService CreateSut(
         FakeWorkloadExecutor executor, string backendWebSocketUrl, int reconnectDelaySeconds = 0,
-        FakeLogRepository? logRepository = null) =>
+        ILogRepository? logRepository = null, ILogger<ExecutionControllerHostedService>? logger = null) =>
         new(executor,
             Options.Create(new WebSocketTransportOptions
             {
@@ -29,7 +30,7 @@ public sealed class ExecutionControllerHostedServiceTests
             }),
             logRepository ?? new FakeLogRepository(),
             NullLoggerFactory.Instance,
-            NullLogger<ExecutionControllerHostedService>.Instance);
+            logger ?? NullLogger<ExecutionControllerHostedService>.Instance);
 
     [Fact]
     public async Task StartAsync_WhenConnectionIsRefused_RetriesWithoutCrashing_AndStopsOnCancellation()
@@ -140,6 +141,21 @@ public sealed class ExecutionControllerHostedServiceTests
     }
 
     [Fact]
+    public void StatusChanged_WhenTheLogRepositoryFails_LogsAWarningInsteadOfFaulting()
+    {
+        // R.2: a CouchDB failure must not escape into the executor's StatusChanged invocation.
+        var logger = new CapturingLogger();
+        var executor = new FakeWorkloadExecutor();
+        _ = CreateSut(executor, "ws://127.0.0.1:1/never-started", logRepository: new ThrowingLogRepository(), logger: logger);
+
+        var exception = Record.Exception(() => executor.RaiseStatusChanged(
+            new StatusChangedEvent(Guid.NewGuid(), StatusCode.Failed, "boom", DateTimeOffset.UtcNow)));
+
+        Assert.Null(exception);
+        Assert.Contains(LogLevel.Warning, logger.Levels);
+    }
+
+    [Fact]
     public async Task StartAsync_ThenImmediateStop_CompletesWithoutEverConnecting()
     {
         var refusedPort = LoopbackWebSocketServer.GetFreeLoopbackPort();
@@ -150,5 +166,23 @@ public sealed class ExecutionControllerHostedServiceTests
         var stopException = await Record.ExceptionAsync(() => sut.StopAsync(new CancellationTokenSource(Timeout).Token));
 
         Assert.Null(stopException);
+    }
+
+    private sealed class ThrowingLogRepository : ILogRepository
+    {
+        public Task WriteAsync(LogEntry entry, CancellationToken ct) =>
+            Task.FromException(new HttpRequestException("CouchDB unreachable"));
+    }
+
+    private sealed class CapturingLogger : ILogger<ExecutionControllerHostedService>
+    {
+        public List<LogLevel> Levels { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) => Levels.Add(logLevel);
     }
 }
