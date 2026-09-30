@@ -42,7 +42,10 @@ public sealed class ExecutionWindowScheduler : BackgroundService
     public void Register(Guid workloadId, IReadOnlyList<ExecutionWindow> windows)
     {
         var merged = MergeWindows(windows);
-        _statusByWorkload[workloadId] = StatusCode.Running;
+
+        // Keeps a status already reported: a container that exits at once can report Completed/Failed
+        // before the start endpoint calls Register, and a duplicate Register must not reset a paused one.
+        _statusByWorkload.TryAdd(workloadId, StatusCode.Running);
 
         var cts = CancellationTokenSource.CreateLinkedTokenSource(_stoppingToken);
         if (!_loopsByWorkload.TryAdd(workloadId, cts))
