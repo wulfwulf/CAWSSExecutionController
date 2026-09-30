@@ -23,7 +23,11 @@ builder.Services.Configure<WebSocketTransportOptions>(o =>
 });
 
 builder.Services.Configure<DockerWorkloadExecutorOptions>(o =>
-    configuration.GetSection(DockerWorkloadExecutorOptions.SectionName).Bind(o));
+{
+    configuration.GetSection(DockerWorkloadExecutorOptions.SectionName).Bind(o);
+    // Optional: the network, containing only Postgres, that workloads join.
+    o.WorkloadNetwork = configuration["EXECUTION_WORKLOAD_NETWORK"] ?? o.WorkloadNetwork;
+});
 
 // Per-workload Execution Database: a schema and role on Backend API's Postgres server (same env var).
 builder.Services.Configure<ExecutionDatabaseProvisionerOptions>(o =>
@@ -51,6 +55,10 @@ builder.Services.AddSingleton(sp => sp.GetRequiredService<IDockerClient>().Conta
 builder.Services.AddSingleton<IWorkloadExecutor, DockerWorkloadExecutor>();
 
 builder.Services.AddHttpClient<ILogRepository, CouchDbLogRepository>();
+
+builder.Services.Configure<ExecutionWindowSchedulerOptions>(o =>
+    configuration.GetSection(ExecutionWindowSchedulerOptions.SectionName).Bind(o));
+builder.Services.AddSingleton<IWorkloadProgressReader, NpgsqlWorkloadProgressReader>();
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<ExecutionWindowScheduler>();

@@ -31,6 +31,7 @@ public sealed class ExecutionEndpointsTests : IAsyncDisposable
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton<IWorkloadExecutor>(_executor);
         builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton<IWorkloadProgressReader>(new FakeWorkloadProgressReader());
         builder.Services.AddSingleton<ExecutionWindowScheduler>();
 
         _app = builder.Build();

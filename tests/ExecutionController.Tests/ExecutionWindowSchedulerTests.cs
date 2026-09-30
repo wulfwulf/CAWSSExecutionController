@@ -2,6 +2,7 @@ using Contracts;
 using ExecutionController.Execution;
 using ExecutionController.Tests.Fakes;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using StatusCode = Contracts.StatusCode;
 
 namespace ExecutionController.Tests;
@@ -15,8 +16,11 @@ public sealed class ExecutionWindowSchedulerTests
     private static readonly DateTimeOffset Epoch = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly TimeSpan SettleDelay = TimeSpan.FromMilliseconds(50);
 
-    private static ExecutionWindowScheduler CreateSut(IWorkloadExecutor executor, ManualTimeProvider timeProvider) =>
-        new(executor, timeProvider, NullLogger<ExecutionWindowScheduler>.Instance);
+    private static ExecutionWindowScheduler CreateSut(
+        IWorkloadExecutor executor, ManualTimeProvider timeProvider, FakeWorkloadProgressReader? progressReader = null) =>
+        new(executor, timeProvider, progressReader ?? new FakeWorkloadProgressReader(),
+            Options.Create(new ExecutionWindowSchedulerOptions { OverrunReportIntervalSeconds = 60 }),
+            NullLogger<ExecutionWindowScheduler>.Instance);
 
     // ---- MergeWindows (pure) ----
 
@@ -89,13 +93,23 @@ public sealed class ExecutionWindowSchedulerTests
     }
 
     [Fact]
-    public void Evaluate_AfterEveryWindow_ReturnsNotRunning_WithNoFurtherBoundary()
+    public void Evaluate_AfterEveryWindow_ReturnsRunning_WithNoFurtherBoundary()
     {
+        // Past its plan: left running.
         var window = new ExecutionWindow(Epoch.AddHours(-2), Epoch.AddHours(-1));
 
         var (shouldBeRunning, nextBoundary) = ExecutionWindowScheduler.Evaluate(Epoch, [window]);
 
-        Assert.False(shouldBeRunning);
+        Assert.True(shouldBeRunning);
+        Assert.Null(nextBoundary);
+    }
+
+    [Fact]
+    public void Evaluate_WithNoWindowsAtAll_ReturnsRunning_WithNoFurtherBoundary()
+    {
+        var (shouldBeRunning, nextBoundary) = ExecutionWindowScheduler.Evaluate(Epoch, []);
+
+        Assert.True(shouldBeRunning);
         Assert.Null(nextBoundary);
     }
 
@@ -160,13 +174,17 @@ public sealed class ExecutionWindowSchedulerTests
     }
 
     [Fact]
-    public async Task WhenAWindowEnds_ARunningWorkloadIsPaused()
+    public async Task WhenANonFinalWindowEnds_ARunningWorkloadIsPaused()
     {
         var executor = new FakeWorkloadExecutor();
         var timeProvider = new ManualTimeProvider(Epoch);
         var sut = CreateSut(executor, timeProvider);
         var workloadId = Guid.NewGuid();
-        sut.Register(workloadId, [new ExecutionWindow(Epoch.AddMinutes(-30), Epoch.AddMinutes(30))]); // inside, running
+        sut.Register(workloadId,
+        [
+            new ExecutionWindow(Epoch.AddMinutes(-30), Epoch.AddMinutes(30)), // inside, running
+            new ExecutionWindow(Epoch.AddHours(2), Epoch.AddHours(3)),
+        ]);
         await Task.Delay(SettleDelay);
 
         timeProvider.Advance(TimeSpan.FromMinutes(30));
@@ -176,22 +194,115 @@ public sealed class ExecutionWindowSchedulerTests
     }
 
     [Fact]
-    public async Task AfterTheLastWindowEnds_TheLoopStops_SoNoFurtherCallsHappenEvenMuchLater()
+    public async Task WhenTheLastWindowEnds_AStillRunningWorkloadKeepsRunning_AndReportsItsProgressPeriodically()
     {
+        // Keeps running after its last window ends.
         var executor = new FakeWorkloadExecutor();
         var timeProvider = new ManualTimeProvider(Epoch);
-        var sut = CreateSut(executor, timeProvider);
+        var progress = new FakeWorkloadProgressReader { Progress = 40m };
+        var sut = CreateSut(executor, timeProvider, progress);
+        var reports = new List<StatusChangedEvent>();
+        sut.StatusReported += (_, e) => reports.Add(e);
         var workloadId = Guid.NewGuid();
         sut.Register(workloadId, [new ExecutionWindow(Epoch.AddMinutes(-30), Epoch.AddMinutes(30))]);
         await Task.Delay(SettleDelay);
 
-        timeProvider.Advance(TimeSpan.FromMinutes(30)); // window ends -> paused, loop then exits
-        await Task.Delay(SettleDelay);
-        timeProvider.Advance(TimeSpan.FromDays(1)); // nothing left scheduled - should be a no-op
+        timeProvider.Advance(TimeSpan.FromMinutes(30)); // last window ends
         await Task.Delay(SettleDelay);
 
-        Assert.Single(executor.PauseCalls);
-        Assert.Empty(executor.ResumeCalls);
+        Assert.Empty(executor.PauseCalls);
+        var first = Assert.Single(reports);
+        Assert.Equal(workloadId, first.WorkloadId);
+        Assert.Equal(StatusCode.Running, first.StatusCode);
+        Assert.Equal(40m, first.ProgressPercent);
+        Assert.Equal(Epoch.AddMinutes(30), first.TimestampUtc);
+
+        progress.Progress = 55m;
+        timeProvider.Advance(TimeSpan.FromSeconds(60));
+        await Task.Delay(SettleDelay);
+
+        Assert.Equal(2, reports.Count);
+        Assert.Equal(55m, reports[1].ProgressPercent);
+    }
+
+    [Fact]
+    public async Task Overrun_WithoutReportedProgress_StillReports_WithNullProgress()
+    {
+        var executor = new FakeWorkloadExecutor();
+        var timeProvider = new ManualTimeProvider(Epoch);
+        var sut = CreateSut(executor, timeProvider, new FakeWorkloadProgressReader { Progress = null });
+        var reports = new List<StatusChangedEvent>();
+        sut.StatusReported += (_, e) => reports.Add(e);
+
+        sut.Register(Guid.NewGuid(), [new ExecutionWindow(Epoch.AddHours(-2), Epoch.AddHours(-1))]); // already past
+        await Task.Delay(SettleDelay);
+
+        Assert.Empty(executor.PauseCalls);
+        Assert.Null(Assert.Single(reports).ProgressPercent);
+    }
+
+    [Fact]
+    public async Task Overrun_ReportsStop_OnceTheWorkloadCompletes()
+    {
+        var executor = new FakeWorkloadExecutor();
+        var timeProvider = new ManualTimeProvider(Epoch);
+        var sut = CreateSut(executor, timeProvider);
+        var reports = new List<StatusChangedEvent>();
+        sut.StatusReported += (_, e) => reports.Add(e);
+        var workloadId = Guid.NewGuid();
+        sut.Register(workloadId, []);
+        await Task.Delay(SettleDelay);
+        Assert.Single(reports);
+
+        executor.RaiseStatusChanged(new StatusChangedEvent(workloadId, StatusCode.Completed, "done", timeProvider.GetUtcNow()));
+        await Task.Delay(SettleDelay);
+        timeProvider.Advance(TimeSpan.FromMinutes(10));
+        await Task.Delay(SettleDelay);
+
+        Assert.Single(reports);
+    }
+
+    [Fact]
+    public async Task Overrun_StopsReporting_OnceTheWorkloadIsPaused()
+    {
+        // E.g. an administrator's manual pause while the workload runs past its windows.
+        var executor = new FakeWorkloadExecutor();
+        var timeProvider = new ManualTimeProvider(Epoch);
+        var sut = CreateSut(executor, timeProvider);
+        var reports = new List<StatusChangedEvent>();
+        sut.StatusReported += (_, e) => reports.Add(e);
+        var workloadId = Guid.NewGuid();
+        sut.Register(workloadId, []);
+        await Task.Delay(SettleDelay);
+
+        executor.RaiseStatusChanged(new StatusChangedEvent(workloadId, StatusCode.Paused, "paused", timeProvider.GetUtcNow()));
+        timeProvider.Advance(TimeSpan.FromSeconds(60));
+        await Task.Delay(SettleDelay);
+        timeProvider.Advance(TimeSpan.FromSeconds(60));
+        await Task.Delay(SettleDelay);
+
+        Assert.Single(reports);
+    }
+
+    [Fact]
+    public async Task Overrun_WhenReadingProgressFails_KeepsReportingAtTheNextInterval()
+    {
+        // R.2: a failed report must not end the loop.
+        var executor = new FakeWorkloadExecutor();
+        var timeProvider = new ManualTimeProvider(Epoch);
+        var progress = new FakeWorkloadProgressReader { Failure = new InvalidOperationException("db down"), Progress = 70m };
+        var sut = CreateSut(executor, timeProvider, progress);
+        var reports = new List<StatusChangedEvent>();
+        sut.StatusReported += (_, e) => reports.Add(e);
+        sut.Register(Guid.NewGuid(), []);
+        await Task.Delay(SettleDelay);
+        Assert.Empty(reports);
+
+        progress.Failure = null;
+        timeProvider.Advance(TimeSpan.FromSeconds(60));
+        await Task.Delay(SettleDelay);
+
+        Assert.Equal(70m, Assert.Single(reports).ProgressPercent);
     }
 
     [Fact]

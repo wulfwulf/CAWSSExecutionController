@@ -10,4 +10,6 @@ public interface IExecutionDatabaseProvisioner
     Task<ExecutionDatabaseHandle> ProvisionAsync(Guid workloadId, CancellationToken ct);
 }
 
-public sealed record ExecutionDatabaseHandle(string ConnectionString);
+/// <param name="ConnectionString">Npgsql/.NET keyword format (EXECUTION_DB_CONNECTION_STRING).</param>
+/// <param name="Url">Same target as a libpq `postgresql://` URL (EXECUTION_DB_URL), for non-.NET clients.</param>
+public sealed record ExecutionDatabaseHandle(string ConnectionString, string? Url = null);

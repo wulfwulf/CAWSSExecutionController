@@ -23,6 +23,7 @@ public sealed class ExecutionControllerHostedService : BackgroundService
 
     public ExecutionControllerHostedService(
         IWorkloadExecutor executor,
+        ExecutionWindowScheduler scheduler,
         IOptions<WebSocketTransportOptions> options,
         ILogRepository logRepository,
         ILoggerFactory loggerFactory,
@@ -33,6 +34,7 @@ public sealed class ExecutionControllerHostedService : BackgroundService
         _loggerFactory = loggerFactory;
         _logger = logger;
         executor.StatusChanged += OnStatusChanged;
+        scheduler.StatusReported += OnStatusChanged;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
