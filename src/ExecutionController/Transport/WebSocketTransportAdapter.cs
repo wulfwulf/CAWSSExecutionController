@@ -15,6 +15,7 @@ namespace ExecutionController.Transport;
 public sealed class WebSocketTransportAdapter : IAsyncDisposable
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(5);
 
     private readonly ChannelReader<StatusChangedEvent> _outbox;
     private readonly WebSocketTransportOptions _options;
@@ -117,14 +118,12 @@ public sealed class WebSocketTransportAdapter : IAsyncDisposable
     {
         if (_socket.State == WebSocketState.Open)
         {
-            try
-            {
-                await _socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "shutdown", CancellationToken.None);
-            }
-            catch
-            {
-                // best-effort close during shutdown
-            }
+            // Best-effort close frame, without waiting for the server's reply: on a half-open connection
+            // (Backend API gone without closing TCP) that reply never comes, and the reconnect loop would
+            // hang here. A failed or timed-out send is ignored.
+            using var timeout = new CancellationTokenSource(CloseTimeout);
+            await _socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "shutdown", timeout.Token)
+                .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
 
         _socket.Dispose();
