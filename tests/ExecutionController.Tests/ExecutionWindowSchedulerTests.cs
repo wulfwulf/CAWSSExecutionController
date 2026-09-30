@@ -263,6 +263,49 @@ public sealed class ExecutionWindowSchedulerTests
     }
 
     [Fact]
+    public async Task Overrun_StopsReporting_OnceTheWorkloadIsPaused()
+    {
+        // E.g. an administrator's manual pause while the workload runs past its windows.
+        var executor = new FakeWorkloadExecutor();
+        var timeProvider = new ManualTimeProvider(Epoch);
+        var sut = CreateSut(executor, timeProvider);
+        var reports = new List<StatusChangedEvent>();
+        sut.StatusReported += (_, e) => reports.Add(e);
+        var workloadId = Guid.NewGuid();
+        sut.Register(workloadId, []);
+        await Task.Delay(SettleDelay);
+
+        executor.RaiseStatusChanged(new StatusChangedEvent(workloadId, StatusCode.Paused, "paused", timeProvider.GetUtcNow()));
+        timeProvider.Advance(TimeSpan.FromSeconds(60));
+        await Task.Delay(SettleDelay);
+        timeProvider.Advance(TimeSpan.FromSeconds(60));
+        await Task.Delay(SettleDelay);
+
+        Assert.Single(reports);
+    }
+
+    [Fact]
+    public async Task Overrun_WhenReadingProgressFails_KeepsReportingAtTheNextInterval()
+    {
+        // R.2: a failed report must not end the loop.
+        var executor = new FakeWorkloadExecutor();
+        var timeProvider = new ManualTimeProvider(Epoch);
+        var progress = new FakeWorkloadProgressReader { Failure = new InvalidOperationException("db down"), Progress = 70m };
+        var sut = CreateSut(executor, timeProvider, progress);
+        var reports = new List<StatusChangedEvent>();
+        sut.StatusReported += (_, e) => reports.Add(e);
+        sut.Register(Guid.NewGuid(), []);
+        await Task.Delay(SettleDelay);
+        Assert.Empty(reports);
+
+        progress.Failure = null;
+        timeProvider.Advance(TimeSpan.FromSeconds(60));
+        await Task.Delay(SettleDelay);
+
+        Assert.Equal(70m, Assert.Single(reports).ProgressPercent);
+    }
+
+    [Fact]
     public async Task WhenAWorkloadReportsCompleted_ItsLoopStopsImmediately_SoItsOriginalBoundaryFiresNothing()
     {
         var executor = new FakeWorkloadExecutor();

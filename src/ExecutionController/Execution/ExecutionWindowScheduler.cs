@@ -127,7 +127,8 @@ public sealed class ExecutionWindowScheduler : BackgroundService
     {
         _logger.LogInformation("Workload {WorkloadId} is still running after its last planned window", workloadId);
 
-        while (!ct.IsCancellationRequested)
+        // Ends on a non-running status, or when Task.Delay throws on cancellation.
+        while (true)
         {
             if (!_statusByWorkload.TryGetValue(workloadId, out var status) || status != StatusCode.Running)
             {
