@@ -59,7 +59,10 @@ public sealed class ExecutionWindowScheduler : BackgroundService
     public void Register(Guid workloadId, IReadOnlyList<ExecutionWindow> windows)
     {
         var merged = MergeWindows(windows);
-        _statusByWorkload[workloadId] = StatusCode.Running;
+
+        // Keeps a status already reported: a container that exits at once can report Completed/Failed
+        // before the start endpoint calls Register, and a duplicate Register must not reset a paused one.
+        _statusByWorkload.TryAdd(workloadId, StatusCode.Running);
 
         var cts = CancellationTokenSource.CreateLinkedTokenSource(_stoppingToken);
         if (!_loopsByWorkload.TryAdd(workloadId, cts))
@@ -71,16 +74,11 @@ public sealed class ExecutionWindowScheduler : BackgroundService
         _ = RunLoopAsync(workloadId, merged, cts.Token);
     }
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    // Nothing to run itself: the host cancels stoppingToken on shutdown, which stops every workload loop.
+    protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _stoppingToken = stoppingToken;
-        try
-        {
-            await Task.Delay(Timeout.InfiniteTimeSpan, stoppingToken);
-        }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-        }
+        return Task.CompletedTask;
     }
 
     private async Task RunLoopAsync(Guid workloadId, IReadOnlyList<ExecutionWindow> mergedWindows, CancellationToken ct)
@@ -129,7 +127,8 @@ public sealed class ExecutionWindowScheduler : BackgroundService
     {
         _logger.LogInformation("Workload {WorkloadId} is still running after its last planned window", workloadId);
 
-        while (!ct.IsCancellationRequested)
+        // Ends on a non-running status, or when Task.Delay throws on cancellation.
+        while (true)
         {
             if (!_statusByWorkload.TryGetValue(workloadId, out var status) || status != StatusCode.Running)
             {

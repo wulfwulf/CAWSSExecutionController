@@ -263,6 +263,49 @@ public sealed class ExecutionWindowSchedulerTests
     }
 
     [Fact]
+    public async Task Overrun_StopsReporting_OnceTheWorkloadIsPaused()
+    {
+        // E.g. an administrator's manual pause while the workload runs past its windows.
+        var executor = new FakeWorkloadExecutor();
+        var timeProvider = new ManualTimeProvider(Epoch);
+        var sut = CreateSut(executor, timeProvider);
+        var reports = new List<StatusChangedEvent>();
+        sut.StatusReported += (_, e) => reports.Add(e);
+        var workloadId = Guid.NewGuid();
+        sut.Register(workloadId, []);
+        await Task.Delay(SettleDelay);
+
+        executor.RaiseStatusChanged(new StatusChangedEvent(workloadId, StatusCode.Paused, "paused", timeProvider.GetUtcNow()));
+        timeProvider.Advance(TimeSpan.FromSeconds(60));
+        await Task.Delay(SettleDelay);
+        timeProvider.Advance(TimeSpan.FromSeconds(60));
+        await Task.Delay(SettleDelay);
+
+        Assert.Single(reports);
+    }
+
+    [Fact]
+    public async Task Overrun_WhenReadingProgressFails_KeepsReportingAtTheNextInterval()
+    {
+        // R.2: a failed report must not end the loop.
+        var executor = new FakeWorkloadExecutor();
+        var timeProvider = new ManualTimeProvider(Epoch);
+        var progress = new FakeWorkloadProgressReader { Failure = new InvalidOperationException("db down"), Progress = 70m };
+        var sut = CreateSut(executor, timeProvider, progress);
+        var reports = new List<StatusChangedEvent>();
+        sut.StatusReported += (_, e) => reports.Add(e);
+        sut.Register(Guid.NewGuid(), []);
+        await Task.Delay(SettleDelay);
+        Assert.Empty(reports);
+
+        progress.Failure = null;
+        timeProvider.Advance(TimeSpan.FromSeconds(60));
+        await Task.Delay(SettleDelay);
+
+        Assert.Equal(70m, Assert.Single(reports).ProgressPercent);
+    }
+
+    [Fact]
     public async Task WhenAWorkloadReportsCompleted_ItsLoopStopsImmediately_SoItsOriginalBoundaryFiresNothing()
     {
         var executor = new FakeWorkloadExecutor();
@@ -296,6 +339,44 @@ public sealed class ExecutionWindowSchedulerTests
         await Task.Delay(SettleDelay);
 
         Assert.Empty(executor.ResumeCalls);
+    }
+
+    [Fact]
+    public async Task AWorkloadThatCompletedBeforeRegister_IsNeverPausedOrResumed()
+    {
+        // A container that exits at once reports Completed before the start endpoint calls Register.
+        var executor = new FakeWorkloadExecutor();
+        var timeProvider = new ManualTimeProvider(Epoch);
+        var sut = CreateSut(executor, timeProvider);
+        var workloadId = Guid.NewGuid();
+        executor.RaiseStatusChanged(new StatusChangedEvent(workloadId, StatusCode.Completed, "done", Epoch));
+
+        sut.Register(workloadId, [new ExecutionWindow(Epoch.AddHours(1), Epoch.AddHours(2))]);
+        await Task.Delay(SettleDelay);
+        timeProvider.Advance(TimeSpan.FromHours(1));
+        await Task.Delay(SettleDelay);
+
+        Assert.Empty(executor.PauseCalls);
+        Assert.Empty(executor.ResumeCalls);
+    }
+
+    [Fact]
+    public async Task RegisteringTheSameWorkloadTwice_KeepsTheFirstLoop_AndItsPausedStatus()
+    {
+        var executor = new FakeWorkloadExecutor();
+        var timeProvider = new ManualTimeProvider(Epoch);
+        var sut = CreateSut(executor, timeProvider);
+        var workloadId = Guid.NewGuid();
+        ExecutionWindow[] windows = [new ExecutionWindow(Epoch.AddHours(1), Epoch.AddHours(2))];
+
+        sut.Register(workloadId, windows); // paused, waiting for hour 1
+        sut.Register(workloadId, windows);
+        await Task.Delay(SettleDelay);
+        timeProvider.Advance(TimeSpan.FromHours(1));
+        await Task.Delay(SettleDelay);
+
+        Assert.Equal([workloadId], executor.PauseCalls);
+        Assert.Equal([workloadId], executor.ResumeCalls);
     }
 
     [Fact]
@@ -356,6 +437,29 @@ public sealed class ExecutionWindowSchedulerTests
 
         Assert.Null(stopException);
         Assert.True(sut.ExecuteTask!.IsCompleted);
+    }
+
+    [Fact]
+    public async Task StopAsync_DuringATransition_EndsTheLoop_EvenWhenTheNextBoundaryIsAlreadyDue()
+    {
+        var executor = new FakeWorkloadExecutor();
+        var timeProvider = new ManualTimeProvider(Epoch);
+        var sut = CreateSut(executor, timeProvider);
+        var workloadId = Guid.NewGuid();
+        await sut.StartAsync(CancellationToken.None);
+        await sut.ExecuteTask!;
+
+        // Shutdown lands while the pause is in flight, and by then the window has already started.
+        executor.OnPause = _ =>
+        {
+            timeProvider.SetUtcNow(Epoch.AddHours(1));
+            sut.StopAsync(CancellationToken.None).GetAwaiter().GetResult();
+        };
+        sut.Register(workloadId, [new ExecutionWindow(Epoch.AddHours(1), Epoch.AddHours(2))]);
+        await Task.Delay(SettleDelay);
+
+        Assert.Equal([workloadId], executor.PauseCalls);
+        Assert.Empty(executor.ResumeCalls);
     }
 
     private sealed class ThrowingOnPauseWorkloadExecutor(Guid throwingWorkloadId) : IWorkloadExecutor

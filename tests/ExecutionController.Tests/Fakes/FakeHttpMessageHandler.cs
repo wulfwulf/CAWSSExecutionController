@@ -7,7 +7,21 @@ namespace ExecutionController.Tests.Fakes;
 /// </summary>
 public sealed class FakeHttpMessageHandler : HttpMessageHandler
 {
-    public List<HttpRequestMessage> Requests { get; } = [];
+    private readonly object _gate = new();
+    private readonly List<HttpRequestMessage> _requests = [];
+
+    /// <summary>A snapshot of the requests sent so far. Concurrent writes send concurrently, so the list
+    /// is only touched under a lock.</summary>
+    public IReadOnlyList<HttpRequestMessage> Requests
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return [.. _requests];
+            }
+        }
+    }
 
     /// <summary>Called once per request; return the response to hand back, or throw to simulate a
     /// transport-level failure (network unreachable, etc.).</summary>
@@ -19,7 +33,11 @@ public sealed class FakeHttpMessageHandler : HttpMessageHandler
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
-        Requests.Add(request);
+        lock (_gate)
+        {
+            _requests.Add(request);
+        }
+
         if (request.Method == HttpMethod.Put && PutGate is not null)
         {
             return await PutGate.Task;
