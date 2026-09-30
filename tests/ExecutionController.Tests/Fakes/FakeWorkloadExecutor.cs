@@ -4,10 +4,7 @@ using ExecutionController.Execution;
 namespace ExecutionController.Tests.Fakes;
 
 /// <summary>
-/// Hand-written fake IWorkloadExecutor - the transport-independent boundary from CLAUDE.md §9. Used by
-/// both the Api tests (to verify ExecutionEndpoints calls straight through, no business logic) and the
-/// Transport tests (to verify the WebSocket adapter only translates StatusChanged events, with zero
-/// Docker knowledge).
+/// Fake IWorkloadExecutor that records calls and can raise StatusChanged.
 /// </summary>
 public sealed class FakeWorkloadExecutor : IWorkloadExecutor
 {
@@ -18,6 +15,9 @@ public sealed class FakeWorkloadExecutor : IWorkloadExecutor
 
     public Func<StartCommand, ExecutionHandle> OnStart { get; set; } =
         command => new ExecutionHandle(command.WorkloadId, "container-" + command.WorkloadId);
+
+    /// <summary>Runs inside PauseAsync, after the call is recorded.</summary>
+    public Action<Guid>? OnPause { get; set; }
 
     public event EventHandler<StatusChangedEvent>? StatusChanged;
 
@@ -30,6 +30,7 @@ public sealed class FakeWorkloadExecutor : IWorkloadExecutor
     public Task PauseAsync(Guid workloadId, CancellationToken ct)
     {
         PauseCalls.Add(workloadId);
+        OnPause?.Invoke(workloadId);
         return Task.CompletedTask;
     }
 

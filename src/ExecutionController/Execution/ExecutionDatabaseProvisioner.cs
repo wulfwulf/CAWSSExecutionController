@@ -5,13 +5,8 @@ using Npgsql;
 namespace ExecutionController.Execution;
 
 /// <summary>
-/// Provisions a per-workload, logically isolated persistence target inside the System Database's own
-/// Postgres server — a dedicated schema + role — instead of spawning a whole new Postgres CONTAINER per
-/// workload (architects' decision, 22/09/2026: also closes the unbounded-container-growth retention
-/// question backlog.md #4 originally flagged, since there is no longer a container to ever tear down —
-/// the schema/role retention question itself is still open, just against a cheaper resource). The
-/// workload's own program still decides what tables to create inside its schema — Execution Controller
-/// only creates the schema/role, exactly as it previously only created an empty database container.
+/// Creates a dedicated schema and role per workload in the System Database's Postgres server. The
+/// workload's own program creates its tables inside the schema.
 /// </summary>
 public sealed class ExecutionDatabaseProvisioner : IExecutionDatabaseProvisioner
 {
@@ -43,8 +38,7 @@ public sealed class ExecutionDatabaseProvisioner : IExecutionDatabaseProvisioner
 
         var (schemaName, roleName) = NamesFor(workloadId);
 
-        // Generated fresh per workload, never hardcoded, never logged, never returned to the caller
-        // beyond the connection string itself (CLAUDE.md §8, same principle as KA-04's registry password).
+        // Generated per workload; never logged or returned except in the connection string.
         var password = GeneratePassword();
 
         await _admin.ExecuteAsync(BuildProvisioningSql(schemaName, roleName, password), ct);
@@ -59,24 +53,24 @@ public sealed class ExecutionDatabaseProvisioner : IExecutionDatabaseProvisioner
             SearchPath = schemaName,
         };
 
-        return new ExecutionDatabaseHandle(connectionStringBuilder.ConnectionString);
+        return new ExecutionDatabaseHandle(
+            connectionStringBuilder.ConnectionString, BuildUrl(connectionStringBuilder, roleName, password));
     }
 
-    /// <summary>"N" format (no hyphens) keeps these valid, unquoted-style Postgres identifier bodies once
-    /// prefixed with a letter — Postgres identifiers can't start with a digit, and a raw Guid's string
-    /// form can.</summary>
+    /// <summary>libpq URL for the same role/database. No search_path in it: the role's own
+    /// `ALTER ROLE ... SET search_path` (BuildProvisioningSql) already puts it in its schema.</summary>
+    internal static string BuildUrl(NpgsqlConnectionStringBuilder target, string roleName, string password) =>
+        $"postgresql://{Uri.EscapeDataString(roleName)}:{Uri.EscapeDataString(password)}@{target.Host}:{target.Port}/{Uri.EscapeDataString(target.Database ?? "postgres")}";
+
+    /// <summary>Guid in "N" format behind a letter prefix, so the names are valid unquoted identifiers.</summary>
     internal static (string SchemaName, string RoleName) NamesFor(Guid workloadId)
     {
         var suffix = workloadId.ToString("N");
         return ($"execdb_{suffix}", $"execdb_user_{suffix}");
     }
 
-    /// <summary>Builds the DDL batch that creates a workload's isolated schema and a role scoped to only
-    /// that schema (USAGE+CREATE there, nothing else — no grants on `public` or any other schema).
-    /// Identifiers are derived purely from a Guid's hex digits (system-generated, never user input) and
-    /// the password is hex-encoded (GeneratePassword) — neither can contain characters ('"', "'", ';')
-    /// that would need escaping, so string interpolation here is safe (Postgres DDL doesn't support
-    /// parameterized identifiers/CREATE ROLE ... PASSWORD values anyway).</summary>
+    /// <summary>DDL creating the schema and a role with only USAGE+CREATE on it. Interpolation is safe:
+    /// names come from a Guid and the password is hex, so nothing needs escaping.</summary>
     internal static string BuildProvisioningSql(string schemaName, string roleName, string password) => $"""
         CREATE SCHEMA IF NOT EXISTS "{schemaName}";
         CREATE ROLE "{roleName}" WITH LOGIN PASSWORD '{password}';

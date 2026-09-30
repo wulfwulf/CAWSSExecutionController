@@ -8,17 +8,10 @@ using System.Threading.Channels;
 namespace ExecutionController.Tests.Fakes;
 
 /// <summary>
-/// A minimal, real WebSocket server bound to loopback, built entirely from BCL types
-/// (System.Net.HttpListener + WebSocket + System.Threading.Channels) - no new NuGet package needed.
-/// Stands in for Backend API's WebSocket hub so WebSocketTransportAdapter/
-/// ExecutionControllerHostedService can be tested against an actual socket connection (handshake,
-/// header, send/receive, close) instead of a live Backend API.
+/// Minimal loopback WebSocket server standing in for Backend API's hub.
 ///
-/// Runs a single continuous receive loop on the accepted socket (only one ReceiveAsync may be
-/// in-flight on a WebSocket at a time) that funnels text messages into a channel for
-/// <see cref="ReceiveTextAsync"/> to read, and automatically completes the WebSocket close handshake
-/// when the client initiates one - otherwise ClientWebSocket.CloseAsync on the adapter side would hang
-/// forever waiting for a close frame that nothing ever sends back.
+/// One receive loop feeds text messages into a channel for <see cref="ReceiveTextAsync"/> and completes
+/// the close handshake when the client initiates one.
 /// </summary>
 public sealed class LoopbackWebSocketServer : IAsyncDisposable
 {
@@ -65,7 +58,7 @@ public sealed class LoopbackWebSocketServer : IAsyncDisposable
         }
         catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException)
         {
-            // listener stopped/disposed while waiting for a connection - fine during test teardown.
+            // Listener stopped during teardown.
         }
     }
 
@@ -88,7 +81,7 @@ public sealed class LoopbackWebSocketServer : IAsyncDisposable
         }
         catch (WebSocketException)
         {
-            // connection torn down abruptly - fine during test teardown.
+            // Connection torn down during teardown.
         }
         finally
         {
@@ -116,9 +109,21 @@ public sealed class LoopbackWebSocketServer : IAsyncDisposable
         return await _receivedText.Reader.ReadAsync(timeoutCts.Token);
     }
 
-    /// <summary>Grabs and immediately releases a loopback port so a test can connect to a definitely
-    /// nothing-listening address that refuses the connection promptly (unlike some low/privileged
-    /// ports, which some platforms silently filter instead of refusing).</summary>
+    /// <summary>
+    /// Breaks the connection without a close handshake. Aborting the server socket alone doesn't close the
+    /// TCP connection on Linux (HttpListener's managed implementation), so the listener is aborted too.
+    /// </summary>
+    public void DropConnection()
+    {
+        if (_connected.Task.IsCompletedSuccessfully)
+        {
+            _connected.Task.Result.Abort();
+        }
+
+        _listener.Abort();
+    }
+
+    /// <summary>A free loopback port with nothing listening, which refuses connections promptly.</summary>
     public static int GetFreeLoopbackPort()
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);

@@ -8,9 +8,7 @@ using Microsoft.Extensions.Options;
 namespace ExecutionController.Logging;
 
 /// <summary>
-/// Writes to CouchDB's plain HTTP/REST API (database-schema.md) — no CouchDB client NuGet package,
-/// per CLAUDE.md §10 rule 7. A failure here (CouchDB unreachable, etc.) must never break workload
-/// execution, so every call is isolated and only logged locally via ILogger, never thrown upward.
+/// Writes log entries to CouchDB over its HTTP API. Failures are only logged via ILogger, never thrown.
 /// </summary>
 public sealed class CouchDbLogRepository : ILogRepository
 {
@@ -68,7 +66,7 @@ public sealed class CouchDbLogRepository : ILogRepository
                 return;
             }
 
-            // PUT is idempotent from our point of view: 201 means created, 412 means it already exists.
+            // 201 = created, 412 = already exists.
             var response = await _httpClient.PutAsync($"/{_databaseName}", content: null, ct);
             if (response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.PreconditionFailed)
             {

@@ -6,11 +6,7 @@ using Npgsql;
 namespace ExecutionController.Tests;
 
 /// <summary>
-/// ExecutionDatabaseProvisioner now creates a per-workload schema + role inside the System Database's
-/// Postgres server instead of spawning a new Postgres container (architects' decision, 22/09/2026 —
-/// also closes the container-retention question backlog.md #4 originally flagged). These tests exercise
-/// the real implementation against FakeSystemDatabaseAdmin (no real Postgres connection needed),
-/// covering the DDL it sends and the connection string it hands back.
+/// Tests the DDL sent and the connection string returned, against FakeSystemDatabaseAdmin.
 /// </summary>
 public class ExecutionDatabaseProvisionerTests
 {
@@ -18,6 +14,19 @@ public class ExecutionDatabaseProvisionerTests
 
     private static ExecutionDatabaseProvisioner CreateSut(FakeSystemDatabaseAdmin admin, string? connectionString = BaseConnectionString) =>
         new(admin, connectionString ?? string.Empty, NullLogger.Instance);
+
+    [Fact]
+    public async Task ProvisionAsync_AlsoReturnsALibpqUrl_ForTheSameRoleHostAndDatabase()
+    {
+        var sut = CreateSut(new FakeSystemDatabaseAdmin());
+        var workloadId = Guid.NewGuid();
+        var (_, roleName) = ExecutionDatabaseProvisioner.NamesFor(workloadId);
+
+        var handle = await sut.ProvisionAsync(workloadId, CancellationToken.None);
+
+        var password = new NpgsqlConnectionStringBuilder(handle.ConnectionString).Password;
+        Assert.Equal($"postgresql://{roleName}:{password}@postgres:5432/CAWSS", handle.Url);
+    }
 
     [Fact]
     public void NamesFor_DerivesSchemaAndRoleNamesFromTheWorkloadIdsHexDigits()

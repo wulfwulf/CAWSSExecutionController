@@ -4,9 +4,8 @@ using Docker.DotNet.Models;
 namespace ExecutionController.Tests.Fakes;
 
 /// <summary>
-/// Hand-written fake covering only the IContainerOperations members DockerWorkloadExecutor calls.
-/// Everything else throws NotSupportedException so an accidental new dependency on Docker.DotNet
-/// surface is caught immediately by a failing test rather than silently no-op'ing.
+/// Fake covering the IContainerOperations members DockerWorkloadExecutor calls; the rest throw
+/// NotSupportedException.
 /// </summary>
 public sealed class FakeContainerOperations : IContainerOperations
 {
@@ -25,9 +24,7 @@ public sealed class FakeContainerOperations : IContainerOperations
             NetworkSettings = new NetworkSettings { IPAddress = "127.0.0.1" },
         };
 
-    /// <summary>Unset by default (still throws NotSupportedException like every other unused member
-    /// below) - WatchForExitAsync tests opt in explicitly so a test that doesn't care about the
-    /// background exit-watcher keeps failing loudly instead of silently no-op'ing.</summary>
+    /// <summary>Unset by default, so WaitContainerAsync throws NotSupportedException.</summary>
     public Func<string, ContainerWaitResponse>? OnWait { get; set; }
 
     public Task<CreateContainerResponse> CreateContainerAsync(CreateContainerParameters parameters, CancellationToken cancellationToken = default) =>

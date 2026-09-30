@@ -3,9 +3,8 @@ using Contracts;
 namespace ExecutionController.Execution;
 
 /// <summary>
-/// Transport-independent orchestration boundary (CLAUDE.md §9 mitigation). Nothing behind this
-/// interface may know about WebSockets; nothing in front of it (the transport adapter) may know
-/// about Docker. Signature is fixed by docs/architecture/execution-controller-component-design.md.
+/// Transport-independent orchestration boundary (CLAUDE.md §9). Implementations know nothing about
+/// WebSockets; callers know nothing about Docker.
 /// </summary>
 public interface IWorkloadExecutor
 {

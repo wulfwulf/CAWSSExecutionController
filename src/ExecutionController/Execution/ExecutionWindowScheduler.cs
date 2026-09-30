@@ -2,79 +2,83 @@ using System.Collections.Concurrent;
 using Contracts;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using StatusCode = Contracts.StatusCode;
 
 namespace ExecutionController.Execution;
 
 /// <summary>
-/// Turns a workload's ExecutionWindows (received once in StartCommand) into ongoing Pause/Resume calls
-/// over the workload's lifetime — the piece NFR P.1 needs that was previously missing entirely
-/// (backlog.md #1 / contracts.md's original "not triggered by anything yet" note on the pause
-/// endpoint): ExecutionWindows was recorded but never read again after StartAsync. Runs entirely
-/// against IWorkloadExecutor (CLAUDE.md §9 — no Docker/WebSocket knowledge here).
+/// Pauses and resumes each workload according to its ExecutionWindows (P.1), using only IWorkloadExecutor.
 ///
-/// One lightweight loop per registered workload sleeps (via TimeProvider-backed Task.Delay) exactly
-/// until that workload's next window boundary, instead of a single loop periodically re-scanning every
-/// workload — the overhead this causes is O(1) per actual state change instead of O(workload count) per
-/// fixed tick, and a workload sitting idle for hours between windows costs nothing but one pending timer.
-/// A workload's own windows never change after Register, so they are merged/sorted once up front.
+/// Each registered workload has its own loop that sleeps until its next window boundary. Windows are
+/// merged and sorted once in Register.
+///
+/// A workload still running when its last window ends keeps running (resumed if paused), and every
+/// OverrunReportIntervalSeconds its reported progress is sent as a running StatusChangedEvent
+/// (<see cref="StatusReported"/>) so Backend API can re-estimate its finish.
 /// </summary>
 public sealed class ExecutionWindowScheduler : BackgroundService
 {
+    internal const string OverrunStatusText = "Running past its planned windows";
+
     private readonly IWorkloadExecutor _executor;
     private readonly TimeProvider _timeProvider;
+    private readonly IWorkloadProgressReader _progressReader;
+    private readonly TimeSpan _overrunReportInterval;
     private readonly ILogger<ExecutionWindowScheduler> _logger;
 
     private readonly ConcurrentDictionary<Guid, string> _statusByWorkload = new();
     private readonly ConcurrentDictionary<Guid, CancellationTokenSource> _loopsByWorkload = new();
 
-    // Set synchronously at the start of ExecuteAsync (before the host finishes starting, i.e. before any
-    // HTTP request could reach Register) so newly-registered workloads' loops stop on app shutdown too.
+    // Set before any request can reach Register, so every workload loop stops on shutdown.
     private CancellationToken _stoppingToken;
 
     public ExecutionWindowScheduler(
         IWorkloadExecutor executor,
         TimeProvider timeProvider,
+        IWorkloadProgressReader progressReader,
+        IOptions<ExecutionWindowSchedulerOptions> options,
         ILogger<ExecutionWindowScheduler> logger)
     {
         _executor = executor;
         _timeProvider = timeProvider;
+        _progressReader = progressReader;
+        _overrunReportInterval = TimeSpan.FromSeconds(options.Value.OverrunReportIntervalSeconds);
         _logger = logger;
         _executor.StatusChanged += OnStatusChanged;
     }
 
+    /// <summary>Status reports that aren't container state changes: the periodic overrun progress report.
+    /// Relayed to Backend API by ExecutionControllerHostedService.</summary>
+    public event EventHandler<StatusChangedEvent>? StatusReported;
+
     /// <summary>
-    /// Called by ExecutionEndpoints right after a StartAsync call that actually produced a container,
-    /// handing the scheduler the windows it now owns. Starts a dedicated loop for this workload that
-    /// evaluates immediately (a container always starts running - DockerWorkloadExecutor.StartAsync -
-    /// so a workload starting outside its first window is paused straight away) and then sleeps until
-    /// the next boundary.
+    /// Starts the workload's loop after its container was created. Evaluates immediately, so a workload
+    /// started outside a window is paused straight away.
     /// </summary>
     public void Register(Guid workloadId, IReadOnlyList<ExecutionWindow> windows)
     {
         var merged = MergeWindows(windows);
-        _statusByWorkload[workloadId] = StatusCode.Running;
+
+        // Keeps a status already reported: a container that exits at once can report Completed/Failed
+        // before the start endpoint calls Register, and a duplicate Register must not reset a paused one.
+        _statusByWorkload.TryAdd(workloadId, StatusCode.Running);
 
         var cts = CancellationTokenSource.CreateLinkedTokenSource(_stoppingToken);
         if (!_loopsByWorkload.TryAdd(workloadId, cts))
         {
-            cts.Dispose(); // already registered - Register should only be called once per workload
+            cts.Dispose(); // already registered
             return;
         }
 
         _ = RunLoopAsync(workloadId, merged, cts.Token);
     }
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    // Nothing to run itself: the host cancels stoppingToken on shutdown, which stops every workload loop.
+    protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _stoppingToken = stoppingToken;
-        try
-        {
-            await Task.Delay(Timeout.InfiniteTimeSpan, stoppingToken);
-        }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-        }
+        return Task.CompletedTask;
     }
 
     private async Task RunLoopAsync(Guid workloadId, IReadOnlyList<ExecutionWindow> mergedWindows, CancellationToken ct)
@@ -86,7 +90,7 @@ public sealed class ExecutionWindowScheduler : BackgroundService
                 if (!_statusByWorkload.TryGetValue(workloadId, out var status) ||
                     (status != StatusCode.Running && status != StatusCode.Paused))
                 {
-                    return; // reached a terminal status already - nothing left to schedule
+                    return; // terminal status
                 }
 
                 var (shouldBeRunning, nextBoundaryUtc) = Evaluate(_timeProvider.GetUtcNow(), mergedWindows);
@@ -94,7 +98,9 @@ public sealed class ExecutionWindowScheduler : BackgroundService
 
                 if (nextBoundaryUtc is null)
                 {
-                    return; // past every window - no further transitions to schedule
+                    // Past every window: keep reporting progress until it ends.
+                    await ReportOverrunAsync(workloadId, ct);
+                    return;
                 }
 
                 var delay = nextBoundaryUtc.Value - _timeProvider.GetUtcNow();
@@ -106,8 +112,7 @@ public sealed class ExecutionWindowScheduler : BackgroundService
         }
         catch (OperationCanceledException)
         {
-            // service stopping, or the workload reached a terminal status (OnStatusChanged cancels this
-            // token) - neither is an error.
+            // Shutdown or terminal status; not an error.
         }
         finally
         {
@@ -115,6 +120,34 @@ public sealed class ExecutionWindowScheduler : BackgroundService
             {
                 cts.Dispose();
             }
+        }
+    }
+
+    private async Task ReportOverrunAsync(Guid workloadId, CancellationToken ct)
+    {
+        _logger.LogInformation("Workload {WorkloadId} is still running after its last planned window", workloadId);
+
+        // Ends on a non-running status, or when Task.Delay throws on cancellation.
+        while (true)
+        {
+            if (!_statusByWorkload.TryGetValue(workloadId, out var status) || status != StatusCode.Running)
+            {
+                return; // terminal, or the resume didn't take effect
+            }
+
+            try
+            {
+                var progress = await _progressReader.ReadProgressPercentAsync(workloadId, ct);
+                StatusReported?.Invoke(this, new StatusChangedEvent(
+                    workloadId, StatusCode.Running, OverrunStatusText, _timeProvider.GetUtcNow(), progress));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // R.2: a failed report must not end the loop.
+                _logger.LogError(ex, "Overrun progress report failed for workload {WorkloadId}", workloadId);
+            }
+
+            await Task.Delay(_overrunReportInterval, _timeProvider, ct);
         }
     }
 
@@ -126,10 +159,8 @@ public sealed class ExecutionWindowScheduler : BackgroundService
             {
                 await _executor.ResumeAsync(workloadId, ct);
 
-                // Updated optimistically (not solely via OnStatusChanged) so this method's own effect is
-                // visible to this workload's very next loop iteration even against an IWorkloadExecutor
-                // that never raises StatusChanged for Pause/Resume - the CAS leaves a genuine concurrent
-                // event (e.g. Failed, raised mid-call) in place instead of clobbering it.
+                // Updated optimistically so the next iteration sees it; the compare-and-swap keeps a
+                // concurrent event (e.g. Failed) instead of overwriting it.
                 _statusByWorkload.TryUpdate(workloadId, StatusCode.Running, status);
             }
             else if (!shouldBeRunning && status == StatusCode.Running)
@@ -140,10 +171,7 @@ public sealed class ExecutionWindowScheduler : BackgroundService
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // IWorkloadExecutor implementations (DockerWorkloadExecutor) already isolate their own
-            // failures into a Failed StatusChangedEvent instead of throwing (R.2) — this catch is only a
-            // backstop so an unexpected throw for one workload can never take down its own loop, let
-            // alone any other workload's (each workload already has its own independent loop/Task).
+            // R.2 backstop: the executor reports failures as events, but a throw must not end the loop.
             _logger.LogError(ex, "Window transition failed for workload {WorkloadId}", workloadId);
         }
     }
@@ -155,12 +183,12 @@ public sealed class ExecutionWindowScheduler : BackgroundService
         if (e.StatusCode is StatusCode.Completed or StatusCode.Failed &&
             _loopsByWorkload.TryGetValue(e.WorkloadId, out var cts))
         {
-            cts.Cancel(); // wakes RunLoopAsync's Task.Delay immediately instead of leaving it pending
+            cts.Cancel(); // wakes RunLoopAsync's Task.Delay
         }
     }
 
-    /// <summary>Given "now" and a workload's merged (disjoint, ascending) windows, returns whether it
-    /// should currently be running and the next UTC instant (if any) that answer would change at.</summary>
+    /// <summary>Whether the workload should be running now and when that next changes, given merged
+    /// windows. Past the last window (or without windows) it should be running, with no further boundary.</summary>
     internal static (bool ShouldBeRunning, DateTimeOffset? NextBoundaryUtc) Evaluate(
         DateTimeOffset now, IReadOnlyList<ExecutionWindow> mergedWindows)
     {
@@ -177,11 +205,10 @@ public sealed class ExecutionWindowScheduler : BackgroundService
             }
         }
 
-        return (false, null);
+        return (true, null);
     }
 
-    /// <summary>Sorts by start time and merges overlapping/adjacent windows, so Evaluate can assume a
-    /// disjoint, ascending list regardless of what the Scheduler component actually produced.</summary>
+    /// <summary>Sorts windows by start and merges overlapping/adjacent ones.</summary>
     internal static IReadOnlyList<ExecutionWindow> MergeWindows(IReadOnlyList<ExecutionWindow> windows)
     {
         var sorted = windows.OrderBy(w => w.StartUtc).ToList();

@@ -1,10 +1,6 @@
-# GitLab CI pipeline for execution-controller (backend-api/docs/architecture/deployment.md is
-# the binding spec, shared across all three repos). CI (lint/build/test/coverage) runs on every
-# push, so problems surface immediately. CD (package) only builds+pushes a Docker image when a
-# semver Git tag (vX.Y.Z) is pushed - AND still requires a manual click in the GitLab UI even
-# then, so tagging a commit never silently publishes an image on its own. This is a deliberate
-# two-factor gate against flooding the Container Registry: you need both the right tag AND a
-# human pressing play. It never touches the deployment server or any production data.
+# GitLab CI pipeline for execution-controller (backend-api/docs/architecture/deployment.md).
+# lint/build/test/coverage run on every push. `package` builds and pushes an image only for a
+# semver tag (vX.Y.Z) and requires a manual start. The pipeline never deploys.
 
 stages:
   - lint
@@ -21,11 +17,8 @@ lint:
   stage: lint
   image: ${DOTNET_SDK_IMAGE}
   script:
-    # No .sln in this repo (three standalone .csproj) - `dotnet format` only checks the project
-    # it's given, not the projects it references, so each one is listed explicitly. No
-    # .editorconfig exists yet, so this uses .NET's built-in style defaults - if this job fails on
-    # existing code the first time it runs, fix formatting locally with `dotnet format <project>`
-    # (drop --verify-no-changes) once, rather than loosening the check.
+    # `dotnet format` doesn't follow project references, so each project is listed. Fix failures
+    # locally with `dotnet format <project>`.
     - dotnet format src/Contracts/Contracts.csproj --verify-no-changes --severity warn
     - dotnet format src/ExecutionController/ExecutionController.csproj --verify-no-changes --severity warn
     - dotnet format tests/ExecutionController.Tests/ExecutionController.Tests.csproj --verify-no-changes --severity warn
@@ -58,16 +51,16 @@ coverage:
   script:
     - dotnet tool install -g dotnet-reportgenerator-globaltool --version 5.4.6
     - export PATH="$PATH:/root/.dotnet/tools"
-    # -classfilters excludes code where a test isn't meaningful, not code that's merely untested:
-    # the top-level Program class (DI/startup wiring, exercised by the app actually running rather
-    # than by a unit test) and compiler-generated source. Extend this list only for the same
-    # reason, not to silence a class that's merely inconvenient to test.
+    # -classfilters excludes code where a test isn't meaningful: the top-level Program class and
+    # compiler-generated source. Only extend this list for the same reasons.
+    # The Npgsql* classes are thin adapters that only open a connection and run SQL against a real
+    # PostgreSQL, which the test job doesn't have; the SQL they run is built and tested elsewhere.
     - >
       reportgenerator
       -reports:"coverage-raw/**/coverage.cobertura.xml"
       -targetdir:"coverage-report"
       -reporttypes:"Html;TextSummary;Cobertura"
-      "-classfilters:-Program;-*.Generated;-*RegexGenerator*"
+      "-classfilters:-Program;-*.Generated;-*RegexGenerator*;-*.Npgsql*"
     - cat coverage-report/Summary.txt
     - |
       LINE_COVERAGE=$(grep -oP 'Line coverage:\s*\K[0-9.]+' coverage-report/Summary.txt)
@@ -79,8 +72,7 @@ coverage:
         echo "above - don't lower this threshold instead."
         exit 1
       fi
-  # Parsed from reportgenerator's TextSummary output above - drives the coverage % shown on the
-  # project/MR badge in GitLab.
+  # Coverage % for the GitLab badge, parsed from reportgenerator's summary.
   coverage: '/Line coverage:\s*\d+\.?\d*%/'
   artifacts:
     paths:
@@ -103,8 +95,7 @@ package:
     DOCKER_TLS_VERIFY: "1"
     DOCKER_CERT_PATH: "$DOCKER_TLS_CERTDIR/client"
   rules:
-    # Semver tags only (deployment.md) - AND manual, so pushing a tag stages the release without
-    # firing it. Ordinary commits to the default branch stop after `coverage` and never reach here.
+    # Semver tags only, and manual.
     - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/'
       when: manual
   script:

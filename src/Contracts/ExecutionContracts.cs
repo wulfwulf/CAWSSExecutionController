@@ -21,8 +21,11 @@ public static class StatusCode
     public const string Failed = "failed";
 }
 
+/// <param name="ProgressPercent">Optional, 0-100: progress reported by the workload (see contracts.md).
+/// Only sent while it runs past its last planned window.</param>
 public sealed record StatusChangedEvent(
     Guid WorkloadId,
     string StatusCode,
     string StatusText,
-    DateTimeOffset TimestampUtc);
+    DateTimeOffset TimestampUtc,
+    decimal? ProgressPercent = null);

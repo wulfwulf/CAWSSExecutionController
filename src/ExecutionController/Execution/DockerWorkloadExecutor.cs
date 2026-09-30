@@ -9,12 +9,9 @@ using StatusCode = Contracts.StatusCode;
 namespace ExecutionController.Execution;
 
 /// <summary>
-/// Only class in the process that calls Docker.DotNet directly (component design principle).
-/// Every public method is self-contained: a failure for one WorkloadId is caught here, turned into
-/// a Failed StatusChangedEvent, and never thrown upward — one workload's container problem must not
-/// affect another workload or crash the process (R.2). Depends on IContainerOperations rather than
-/// the full IDockerClient because container lifecycle is all this MVP slice needs, which also keeps
-/// the Docker.DotNet surface a unit test has to fake small.
+/// The only class that calls Docker.DotNet. A failure for one workload is turned into a Failed
+/// StatusChangedEvent and never thrown (R.2). Uses IContainerOperations, the container lifecycle subset
+/// of IDockerClient.
 /// </summary>
 public sealed class DockerWorkloadExecutor : IWorkloadExecutor
 {
@@ -24,9 +21,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
     private readonly IExecutionDatabaseProvisioner _executionDatabaseProvisioner;
     private readonly ConcurrentDictionary<Guid, string> _containerIdsByWorkload = new();
 
-    // A workload's terminal status (Completed/Failed) must be reported exactly once, whether it comes
-    // from an explicit StopAsync call or from the background exit watcher below noticing the container
-    // exited on its own - without this, both could race and raise two conflicting terminal events.
+    // Ensures a terminal status is reported exactly once, whether from StopAsync or the exit watcher.
     private readonly ConcurrentDictionary<Guid, byte> _terminalStatusReported = new();
 
     public event EventHandler<StatusChangedEvent>? StatusChanged;
@@ -62,12 +57,14 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
             {
                 Image = command.DockerImage,
                 Labels = new Dictionary<string, string> { ["workload-id"] = command.WorkloadId.ToString() },
-                Env = [$"EXECUTION_DB_CONNECTION_STRING={executionDatabase.ConnectionString}"],
+                Env = BuildEnv(executionDatabase),
                 HostConfig = new HostConfig
                 {
                     NanoCPUs = command.VCpu * 1_000_000_000L,
                     Memory = command.RamMb * 1024L * 1024L,
                     RestartPolicy = new RestartPolicy { Name = RestartPolicyKind.No },
+                    // null = Docker's default bridge
+                    NetworkMode = string.IsNullOrWhiteSpace(_options.WorkloadNetwork) ? null : _options.WorkloadNetwork,
                 },
             }, ct);
 
@@ -91,6 +88,17 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         }
     }
 
+    private static List<string> BuildEnv(ExecutionDatabaseHandle executionDatabase)
+    {
+        var env = new List<string> { $"EXECUTION_DB_CONNECTION_STRING={executionDatabase.ConnectionString}" };
+        if (executionDatabase.Url is not null)
+        {
+            env.Add($"EXECUTION_DB_URL={executionDatabase.Url}");
+        }
+
+        return env;
+    }
+
     public Task PauseAsync(Guid workloadId, CancellationToken ct) =>
         RunIsolated(workloadId, async containerId =>
         {
@@ -108,8 +116,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
     public Task StopAsync(Guid workloadId, CancellationToken ct) =>
         RunIsolated(workloadId, async containerId =>
         {
-            // StopContainerAsync itself sends SIGTERM then SIGKILL after the grace period, which is
-            // exactly the "graceful stop with a timeout before kill" the component design calls for.
+            // Sends SIGTERM, then SIGKILL after the grace period.
             await _containers.StopContainerAsync(containerId, new ContainerStopParameters
             {
                 WaitBeforeKillSeconds = (uint)_options.StopGraceSeconds,
@@ -118,12 +125,8 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         });
 
     /// <summary>
-    /// Reports a workload's container exiting on its own - i.e. the workload's own process finished
-    /// or crashed, rather than being told to stop via StopAsync. Without this, nothing ever notices:
-    /// StatusChanged only otherwise fires from an explicit Start/Pause/Resume/Stop call, so a workload
-    /// whose container simply runs to completion would be reported as Running forever. Runs for the
-    /// container's entire lifetime, independent of the StartAsync call's own cancellation token, and
-    /// isolates its own failures the same way RunIsolated does (R.2) - it must never throw unobserved.
+    /// Reports Completed/Failed when the container exits on its own. Runs for the container's lifetime,
+    /// independent of StartAsync's cancellation token, and never throws (R.2).
     /// </summary>
     private async Task WatchForExitAsync(Guid workloadId, string containerId)
     {
@@ -141,10 +144,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         }
         catch (Exception ex)
         {
-            // Only a real exit (successful WaitContainerAsync result) is reported as Completed/Failed
-            // above - a failure of the wait call itself (e.g. a transient Docker daemon hiccup) says
-            // nothing about whether the workload's own process succeeded, so it must not be turned into
-            // a false Failed status for the workload.
+            // A failed wait call says nothing about the workload's outcome, so it is only logged.
             _logger.LogWarning(ex, "Could not watch container {ContainerId} for workload {WorkloadId} to exit", containerId, workloadId);
         }
     }
@@ -158,9 +158,9 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
     }
 
     /// <summary>
-    /// Shared per-workload isolation boundary (R.2): looks up the tracked container, runs the given
-    /// Docker.DotNet operation, and converts any failure — including "unknown workload" — into a
-    /// Failed event instead of an exception that would otherwise propagate out of the executor.
+    /// Runs a Docker operation on the workload's container and turns any failure, including an unknown
+    /// workload, into a Failed event (R.2). Uses RaiseTerminalOnce, so a failure after a terminal status
+    /// was already reported (e.g. pausing a container that just exited) is only logged.
     /// </summary>
     private async Task RunIsolated(Guid workloadId, Func<string, Task> operation)
     {
@@ -176,7 +176,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogError(ex, "Operation failed for workload {WorkloadId}", workloadId);
-            Raise(workloadId, StatusCode.Failed, ex.Message);
+            RaiseTerminalOnce(workloadId, StatusCode.Failed, ex.Message);
         }
     }
 

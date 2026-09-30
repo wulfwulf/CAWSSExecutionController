@@ -3,11 +3,7 @@ using Contracts;
 namespace ExecutionController.Tests;
 
 /// <summary>
-/// Contracts are plain records, but reportgenerator still counts their compiler-generated
-/// Equals/GetHashCode/ToString/deconstruct members as coverable lines. StatusChangedEvent was the one
-/// gap (80%) left in this project - these tests exercise record value-equality and formatting for it,
-/// which is itself meaningful: Backend API's WebSocket hub and this project's own tests both rely on
-/// StatusChangedEvent comparing by value (e.g. `Assert.Single(events, e => e.WorkloadId == id)`).
+/// StatusChangedEvent's value equality and formatting, which callers rely on.
 /// </summary>
 public class ContractsTests
 {
@@ -51,14 +47,23 @@ public class ContractsTests
     {
         var workloadId = Guid.NewGuid();
         var timestamp = DateTimeOffset.UtcNow;
-        var e = new StatusChangedEvent(workloadId, StatusCode.Paused, "paused text", timestamp);
+        var e = new StatusChangedEvent(workloadId, StatusCode.Paused, "paused text", timestamp, 12.5m);
 
-        var (deconstructedWorkloadId, statusCode, statusText, timestampUtc) = e;
+        var (deconstructedWorkloadId, statusCode, statusText, timestampUtc, progressPercent) = e;
 
         Assert.Equal(workloadId, deconstructedWorkloadId);
         Assert.Equal(StatusCode.Paused, statusCode);
         Assert.Equal("paused text", statusText);
         Assert.Equal(timestamp, timestampUtc);
+        Assert.Equal(12.5m, progressPercent);
+    }
+
+    [Fact]
+    public void StatusChangedEvent_ProgressPercent_DefaultsToNull()
+    {
+        var e = new StatusChangedEvent(Guid.NewGuid(), StatusCode.Running, "x", DateTimeOffset.UtcNow);
+
+        Assert.Null(e.ProgressPercent);
     }
 
     [Fact]

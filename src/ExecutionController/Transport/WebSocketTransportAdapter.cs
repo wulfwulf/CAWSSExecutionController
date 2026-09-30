@@ -1,124 +1,129 @@
 using System.Net.WebSockets;
 using System.Text.Json;
+using System.Threading.Channels;
 using Contracts;
-using ExecutionController.Execution;
-using ExecutionController.Logging;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace ExecutionController.Transport;
 
 /// <summary>
-/// Thin, send-only translation layer between IWorkloadExecutor and Backend API's WebSocket hub.
-/// Commands now arrive over the REST API (see Api/ExecutionEndpoints.cs) instead of this socket, so
-/// this adapter no longer receives or dispatches anything — it only listens for StatusChanged and
-/// relays it out as JSON, plus mirrors it into Execution Controller's own CouchDB log. Contains zero
-/// Docker knowledge and zero orchestration logic, per execution-controller-component-design.md.
+/// Send-only relay from the StatusChangedEvent outbox to Backend API's WebSocket hub, one instance per
+/// connection. An event is only removed from the outbox after it was sent, and a receive loop detects a
+/// dropped connection immediately.
 /// </summary>
 public sealed class WebSocketTransportAdapter : IAsyncDisposable
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(5);
 
-    private readonly IWorkloadExecutor _executor;
+    private readonly ChannelReader<StatusChangedEvent> _outbox;
     private readonly WebSocketTransportOptions _options;
-    private readonly ILogRepository _logRepository;
     private readonly ILogger<WebSocketTransportAdapter> _logger;
     private readonly ClientWebSocket _socket = new();
-    private readonly SemaphoreSlim _sendLock = new(1, 1);
-
-    public bool IsFaulted { get; private set; }
 
     public WebSocketTransportAdapter(
-        IWorkloadExecutor executor,
+        ChannelReader<StatusChangedEvent> outbox,
         IOptions<WebSocketTransportOptions> options,
-        ILogRepository logRepository,
         ILogger<WebSocketTransportAdapter> logger)
     {
-        _executor = executor;
+        _outbox = outbox;
         _options = options.Value;
-        _logRepository = logRepository;
         _logger = logger;
-        _executor.StatusChanged += OnStatusChanged;
     }
 
     public async Task ConnectAsync(CancellationToken ct)
     {
-        // Placeholder auth (ADR-0002 #1): shared secret sent as a handshake header. Pending a human
-        // decision on whether this stays, or becomes a Keycloak service-account client-credentials grant.
+        // Placeholder auth (ADR-0002 #1): shared secret as a handshake header.
         _socket.Options.SetRequestHeader("X-Execution-Controller-Secret", _options.SharedSecret);
         await _socket.ConnectAsync(new Uri(_options.BackendWebSocketUrl), ct);
     }
 
     /// <summary>
-    /// Connection-lifecycle wait, not a command receive loop: this socket carries no incoming traffic
-    /// any more (contracts.md — the hub is receive-only on Backend API's side too), so there is nothing
-    /// to dispatch. The hosted service that owns this adapter reconnects once this returns.
+    /// Drains the outbox until the connection drops (returns) or <paramref name="ct"/> is cancelled
+    /// (throws OperationCanceledException). Unsent events stay in the outbox.
     /// </summary>
-    public async Task WaitWhileConnectedAsync(CancellationToken ct)
+    public async Task RunAsync(CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested && !IsFaulted && _socket.State == WebSocketState.Open)
-        {
-            await Task.Delay(TimeSpan.FromSeconds(1), ct);
-        }
-    }
+        using var connectionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var receiveTask = ReceiveUntilClosedAsync(connectionCts.Token);
+        var sendTask = SendPendingAsync(connectionCts.Token);
 
-    private void OnStatusChanged(object? sender, StatusChangedEvent e)
-    {
-        _ = SendAsync(e);
-        _ = LogAsync(e);
-    }
+        await Task.WhenAny(receiveTask, sendTask);
+        await connectionCts.CancelAsync();
 
-    private async Task SendAsync(StatusChangedEvent statusChangedEvent)
-    {
         try
         {
-            var json = JsonSerializer.SerializeToUtf8Bytes(statusChangedEvent, JsonOptions);
+            await Task.WhenAll(receiveTask, sendTask);
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected: the other half was cancelled via connectionCts.
+        }
 
-            // ClientWebSocket does not allow concurrent SendAsync calls; multiple workloads can raise
-            // StatusChanged concurrently, so sends are serialized here.
-            await _sendLock.WaitAsync();
-            try
+        ct.ThrowIfCancellationRequested();
+    }
+
+    /// <summary>
+    /// A pending ReceiveAsync is the only way a ClientWebSocket notices the remote side closing.
+    /// </summary>
+    private async Task ReceiveUntilClosedAsync(CancellationToken ct)
+    {
+        var buffer = new byte[1024];
+        try
+        {
+            while (_socket.State == WebSocketState.Open)
             {
-                await _socket.SendAsync(json, WebSocketMessageType.Text, endOfMessage: true, CancellationToken.None);
-            }
-            finally
-            {
-                _sendLock.Release();
+                var result = await _socket.ReceiveAsync(buffer, ct);
+                if (result.MessageType == WebSocketMessageType.Close)
+                {
+                    _logger.LogWarning("Backend API closed the execution-status connection");
+                    return;
+                }
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            IsFaulted = true;
-            _logger.LogError(ex, "Failed to send status update for workload {WorkloadId}", statusChangedEvent.WorkloadId);
+            _logger.LogWarning(ex, "Execution-status connection to Backend API was lost");
         }
     }
 
-    private Task LogAsync(StatusChangedEvent statusChangedEvent)
+    private async Task SendPendingAsync(CancellationToken ct)
     {
-        var level = statusChangedEvent.StatusCode == Contracts.StatusCode.Failed ? LogSeverity.Error : LogSeverity.Info;
-        var entry = new LogEntry(
-            statusChangedEvent.WorkloadId.ToString(),
-            statusChangedEvent.TimestampUtc,
-            level,
-            "execution-controller",
-            statusChangedEvent.StatusText);
-        return _logRepository.WriteAsync(entry, CancellationToken.None);
+        while (await _outbox.WaitToReadAsync(ct))
+        {
+            // Peek, send, then remove, so a failed send is retried on the next connection.
+            if (!_outbox.TryPeek(out var statusChangedEvent))
+            {
+                continue;
+            }
+
+            try
+            {
+                var json = JsonSerializer.SerializeToUtf8Bytes(statusChangedEvent, JsonOptions);
+                await _socket.SendAsync(json, WebSocketMessageType.Text, endOfMessage: true, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogError(ex, "Failed to send status update for workload {WorkloadId}; will retry after reconnecting",
+                    statusChangedEvent.WorkloadId);
+                return;
+            }
+
+            _outbox.TryRead(out _);
+        }
     }
 
     public async ValueTask DisposeAsync()
     {
-        _executor.StatusChanged -= OnStatusChanged;
-        _sendLock.Dispose();
         if (_socket.State == WebSocketState.Open)
         {
-            try
-            {
-                await _socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "shutdown", CancellationToken.None);
-            }
-            catch
-            {
-                // best-effort close during shutdown
-            }
+            // Best-effort close frame, without waiting for the server's reply: on a half-open connection
+            // (Backend API gone without closing TCP) that reply never comes, and the reconnect loop would
+            // hang here. A failed or timed-out send is ignored.
+            using var timeout = new CancellationTokenSource(CloseTimeout);
+            await _socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "shutdown", timeout.Token)
+                .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
 
         _socket.Dispose();
