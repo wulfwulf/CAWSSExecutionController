@@ -53,8 +53,14 @@ public sealed class ExecutionDatabaseProvisioner : IExecutionDatabaseProvisioner
             SearchPath = schemaName,
         };
 
-        return new ExecutionDatabaseHandle(connectionStringBuilder.ConnectionString);
+        return new ExecutionDatabaseHandle(
+            connectionStringBuilder.ConnectionString, BuildUrl(connectionStringBuilder, roleName, password));
     }
+
+    /// <summary>libpq URL for the same role/database. No search_path in it: the role's own
+    /// `ALTER ROLE ... SET search_path` (BuildProvisioningSql) already puts it in its schema.</summary>
+    internal static string BuildUrl(NpgsqlConnectionStringBuilder target, string roleName, string password) =>
+        $"postgresql://{Uri.EscapeDataString(roleName)}:{Uri.EscapeDataString(password)}@{target.Host}:{target.Port}/{Uri.EscapeDataString(target.Database ?? "postgres")}";
 
     /// <summary>Guid in "N" format behind a letter prefix, so the names are valid unquoted identifiers.</summary>
     internal static (string SchemaName, string RoleName) NamesFor(Guid workloadId)

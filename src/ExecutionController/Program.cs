@@ -23,7 +23,11 @@ builder.Services.Configure<WebSocketTransportOptions>(o =>
 });
 
 builder.Services.Configure<DockerWorkloadExecutorOptions>(o =>
-    configuration.GetSection(DockerWorkloadExecutorOptions.SectionName).Bind(o));
+{
+    configuration.GetSection(DockerWorkloadExecutorOptions.SectionName).Bind(o);
+    // Optional: the network, containing only Postgres, that workloads join.
+    o.WorkloadNetwork = configuration["EXECUTION_WORKLOAD_NETWORK"] ?? o.WorkloadNetwork;
+});
 
 // Per-workload Execution Database: a schema and role on Backend API's Postgres server (same env var).
 builder.Services.Configure<ExecutionDatabaseProvisionerOptions>(o =>
