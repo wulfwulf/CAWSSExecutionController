@@ -68,9 +68,9 @@ public sealed class ExecutionControllerHostedServiceTests
         var sut = CreateSut(executor, server.WsUrl, reconnectDelaySeconds: 0);
 
         await sut.StartAsync(CancellationToken.None);
-        var serverSocket = await server.WaitForConnectionAsync(Timeout);
+        await server.WaitForConnectionAsync(Timeout);
 
-        serverSocket.Abort(); // breaks the connection; the adapter's receive loop or next send notices
+        server.DropConnection(); // the adapter's receive loop or next send notices
         executor.RaiseStatusChanged(new Contracts.StatusChangedEvent(
             Guid.NewGuid(), Contracts.StatusCode.Running, "x", DateTimeOffset.UtcNow));
 

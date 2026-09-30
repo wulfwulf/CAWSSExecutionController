@@ -109,6 +109,20 @@ public sealed class LoopbackWebSocketServer : IAsyncDisposable
         return await _receivedText.Reader.ReadAsync(timeoutCts.Token);
     }
 
+    /// <summary>
+    /// Breaks the connection without a close handshake. Aborting the server socket alone doesn't close the
+    /// TCP connection on Linux (HttpListener's managed implementation), so the listener is aborted too.
+    /// </summary>
+    public void DropConnection()
+    {
+        if (_connected.Task.IsCompletedSuccessfully)
+        {
+            _connected.Task.Result.Abort();
+        }
+
+        _listener.Abort();
+    }
+
     /// <summary>A free loopback port with nothing listening, which refuses connections promptly.</summary>
     public static int GetFreeLoopbackPort()
     {
