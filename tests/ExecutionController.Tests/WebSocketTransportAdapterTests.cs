@@ -145,9 +145,9 @@ public sealed class WebSocketTransportAdapterTests
         await using var server = new LoopbackWebSocketServer();
         var adapter = CreateSut(Channel.CreateUnbounded<StatusChangedEvent>(), server.WsUrl);
         await adapter.ConnectAsync(CancellationToken.None);
-        var serverSocket = await server.WaitForConnectionAsync(Timeout);
+        await server.WaitForConnectionAsync(Timeout);
 
-        serverSocket.Abort(); // connection is now broken, but the client socket still reports Open
+        server.DropConnection(); // connection is now broken, but the client socket still reports Open
         var exception = await Record.ExceptionAsync(() => adapter.DisposeAsync().AsTask());
 
         Assert.Null(exception);
