@@ -41,10 +41,11 @@ the Acceptance Test Specification's Gherkin scenarios.
 ## Conventions
 
 - The test project structure mirrors the production code's structure (`Backend.Tests` against
-  `Backend`).
-- One scenario from the Acceptance Test Specification → at least one test, named so the reference is clear
-  (e.g. `US_2_1_1_SpecifyingTheDeadline...` or similar for xUnit; Postman requests are named with the
-  scenario ID).
+  `Backend`, folder for folder).
+- xUnit tests follow CLAUDE.md §14: `MethodUnderTest_Scenario_ExpectedBehavior` names, `// Arrange`,
+  `// Act`, `// Assert` comments, one act and no control flow per test.
+- One scenario from the Acceptance Test Specification → at least one test, with the scenario ID in the
+  test's `<summary>` (e.g. "US 2.1.1"); Postman requests are named with the scenario ID.
 - NFR tests are clearly marked (e.g. with a category/trait), so they can be run separately from
   functional tests.
 - No hardcoded secrets in test fixtures — use the same environment variable mechanism as the production

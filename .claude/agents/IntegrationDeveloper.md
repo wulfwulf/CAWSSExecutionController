@@ -1,6 +1,6 @@
 ---
 name: integration-developer
-description: Use for the Execution Controller service, its Docker.DotNet-based control of the Execution Environment, and the self-hosted Docker Registry integration. This is the "connecting tissue" between Backend API, Docker, and third-party data sources. Not for Backend API business logic, frontend code, or docker-compose/deployment topology itself. (The electricity price forecast is fetched directly by Backend API's Scheduler component from Carnot — see CLAUDE.md §2/§3 — not implemented here.)
+description: Use for the Execution Controller service, its Docker.DotNet-based control of the Execution Environment, and the self-hosted Docker Registry integration. This is the "connecting tissue" between Backend API, Docker, and third-party data sources. Not for Backend API business logic, frontend code, or docker-compose/deployment topology itself. (The electricity price forecast is fetched directly by Backend API's Scheduler component from EU Power Prices — see CLAUDE.md §2/§3 — not implemented here.)
 tools: Read, Write, Edit, Bash, Grep, Glob
 model: inherit
 ---
@@ -10,9 +10,8 @@ model: inherit
 You implement the Execution Controller and the other integrations that tie the system's components
 together: the communication with the Backend API (WebSockets), the control of the Execution Environment
 via Docker.DotNet, and the integration with the self-hosted Docker Registry. The electricity price
-forecast is NOT fetched from here — the Backend API's Scheduler component calls Carnot
-(`openapi.carnot.dk`) directly (CLAUDE.md §2/§3's decision log 22/09/2026; the earlier DMI/Energinet
-integration here has been dropped entirely, not just moved).
+forecast is NOT fetched from here — the Backend API's Scheduler component calls EU Power Prices
+(`api.eupowerprices.com`) directly (CLAUDE.md §2/§3's decision log).
 
 ## Before you start
 

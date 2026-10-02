@@ -28,21 +28,13 @@ public sealed class FakeHttpMessageHandler : HttpMessageHandler
     public Func<HttpRequestMessage, HttpResponseMessage> OnSend { get; set; } =
         _ => new HttpResponseMessage(HttpStatusCode.OK);
 
-    /// <summary>When set, a PUT awaits this instead of calling <see cref="OnSend"/>, holding it in flight.</summary>
-    public TaskCompletionSource<HttpResponseMessage>? PutGate { get; set; }
-
-    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
             _requests.Add(request);
         }
 
-        if (request.Method == HttpMethod.Put && PutGate is not null)
-        {
-            return await PutGate.Task;
-        }
-
-        return OnSend(request);
+        return Task.FromResult(OnSend(request));
     }
 }

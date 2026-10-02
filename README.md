@@ -21,7 +21,8 @@ src/Contracts/             Vendored copy of backend-api/contracts — the shared
                             (StartCommand, StatusChangedEvent, etc.) exchanged with Backend API.
                             No cross-repo package feed exists, so this is a manual copy, not a
                             reference — keep both copies identical by hand when either changes.
-tests/ExecutionController.Tests/
+tests/ExecutionController.Tests/  xUnit tests, mirroring src/ExecutionController/ (Api/, Execution/,
+                                 Logging/, Transport/)
 ```
 
 ## Build & test
