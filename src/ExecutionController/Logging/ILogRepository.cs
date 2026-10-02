@@ -20,5 +20,5 @@ public static class LogSeverity
 /// troubleshooting, never as a source of system data.</summary>
 public interface ILogRepository
 {
-    Task WriteAsync(LogEntry entry, CancellationToken ct);
+    Task WriteAsync(LogEntry entry, CancellationToken cancellationToken);
 }

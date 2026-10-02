@@ -37,9 +37,12 @@ has not yet been updated to reflect this, see the note in `c4-container.md`.)
 - **Estimator**: implement the hybrid model from CLAUDE.md §7 exactly. No alternative heuristics.
   Reads/writes the System Database.
 - **Scheduler**: requests an estimate from the Estimator, fetches the electricity price forecast directly
-  from Carnot (`openapi.carnot.dk`, `CarnotElectricityRateForecastProvider`) — the EnergyForecast
-  component has been dropped (CLAUDE.md §2/§3's decision log 22/09/2026) — combines it with the deadline
-  into an ExecutionPlan, and sends it to the Execution Controller.
+  from EU Power Prices (`EuPowerPricesElectricityRateForecastProvider`, cached by
+  `CachingElectricityRateForecastProvider`), combines it with the deadline into an ExecutionPlan, prices
+  it with `SchedulerOptions`, and sends it to the Execution Controller.
+- Put each component's code in `Components/<Name>/{Controllers,Services,Interfaces,…}` with namespaces
+  following the folders (`docs/architecture/backend-components.md`), and follow CLAUDE.md §13–§14 for
+  comments and naming.
 - **Log**: uniform logging to the Backend API's own CouchDB log database (separate from the Execution
   Controller's — see CLAUDE.md §2/§3).
 

@@ -35,8 +35,10 @@ detecting regressions when existing functionality is changed.
 
 ## Conventions
 
-- Test files co-located with the component (`Component.test.tsx` next to `Component.tsx`), in line with
-  the Vitest/Vite setup from the Technical Analysis §2.3.3.
+- Test files live in `tests/`, mirroring `src/` (`tests/components/atoms/Button.test.tsx` tests
+  `src/components/atoms/Button.tsx`), and import the code under test as `@/...`.
+- Follow CLAUDE.md §14: `// Arrange`, `// Act`, `// Assert` comments, one act and no control flow per
+  test, `it.each` for variations.
 - Test names reference the Gherkin scenario they cover, where relevant.
 - Mock only what is necessary (external API calls, the WebSocket connection) — test the actual component
   logic, not an oversimplified stand-in.

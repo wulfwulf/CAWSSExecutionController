@@ -15,7 +15,6 @@ public sealed class CouchDbLogRepository : ILogRepository
     private readonly string _databaseName;
     private readonly HttpClient _httpClient;
     private readonly ILogger<CouchDbLogRepository> _logger;
-    private readonly SemaphoreSlim _databaseEnsureLock = new(1, 1);
     private bool _databaseEnsured;
 
     public CouchDbLogRepository(
@@ -32,12 +31,12 @@ public sealed class CouchDbLogRepository : ILogRepository
         _logger = logger;
     }
 
-    public async Task WriteAsync(LogEntry entry, CancellationToken ct)
+    public async Task WriteAsync(LogEntry entry, CancellationToken cancellationToken)
     {
         try
         {
-            await EnsureDatabaseExistsAsync(ct);
-            var response = await _httpClient.PostAsJsonAsync($"/{_databaseName}", entry, ct);
+            await EnsureDatabaseExistsAsync(cancellationToken);
+            var response = await _httpClient.PostAsJsonAsync($"/{_databaseName}", entry, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
                 _logger.LogWarning(
@@ -45,37 +44,25 @@ public sealed class CouchDbLogRepository : ILogRepository
                     entry.WorkloadId, response.StatusCode);
             }
         }
-        catch (Exception ex)
+        catch (Exception exception)
         {
-            _logger.LogWarning(ex, "Failed to write log entry for workload {WorkloadId} to CouchDB", entry.WorkloadId);
+            _logger.LogWarning(exception, "Failed to write log entry for workload {WorkloadId} to CouchDB", entry.WorkloadId);
         }
     }
 
-    private async Task EnsureDatabaseExistsAsync(CancellationToken ct)
+    /// <summary>Creates the database on first use. CouchDB answers 412 if it already exists, so concurrent
+    /// first writes are harmless. Any other failure is retried on the next write.</summary>
+    private async Task EnsureDatabaseExistsAsync(CancellationToken cancellationToken)
     {
         if (_databaseEnsured)
         {
             return;
         }
 
-        await _databaseEnsureLock.WaitAsync(ct);
-        try
+        var response = await _httpClient.PutAsync($"/{_databaseName}", content: null, cancellationToken);
+        if (response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.PreconditionFailed)
         {
-            if (_databaseEnsured)
-            {
-                return;
-            }
-
-            // 201 = created, 412 = already exists.
-            var response = await _httpClient.PutAsync($"/{_databaseName}", content: null, ct);
-            if (response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.PreconditionFailed)
-            {
-                _databaseEnsured = true;
-            }
-        }
-        finally
-        {
-            _databaseEnsureLock.Release();
+            _databaseEnsured = true;
         }
     }
 }
