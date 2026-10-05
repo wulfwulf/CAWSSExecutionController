@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text.RegularExpressions;
 using Contracts;
 using Docker.DotNet;
 using Docker.DotNet.Models;
@@ -11,15 +12,19 @@ namespace ExecutionController.Execution;
 /// <summary>
 /// The only class that calls Docker.DotNet. A failure for one workload is turned into a Failed
 /// StatusChangedEvent and never thrown (R.2). Uses IContainerOperations, the container lifecycle subset
-/// of IDockerClient.
+/// of IDockerClient, and IImageOperations to pull workload images.
 /// </summary>
 public sealed class DockerWorkloadExecutor : IWorkloadExecutor
 {
     private readonly IContainerOperations _containers;
+    private readonly IImageOperations _images;
     private readonly DockerWorkloadExecutorOptions _options;
     private readonly ILogger<DockerWorkloadExecutor> _logger;
     private readonly IExecutionDatabaseProvisioner _executionDatabaseProvisioner;
     private readonly ConcurrentDictionary<Guid, string> _containerIdsByWorkload = new();
+
+    // Null unless the system registry's URL and credentials are all configured.
+    private readonly AuthConfig? _registryAuth;
 
     // Ensures a terminal status is reported exactly once, whether from StopAsync or the exit watcher.
     private readonly ConcurrentDictionary<Guid, byte> _terminalStatusReported = new();
@@ -28,45 +33,59 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
 
     public DockerWorkloadExecutor(
         IContainerOperations containers,
+        IImageOperations images,
         IOptions<DockerWorkloadExecutorOptions> options,
         IOptions<ExecutionDatabaseProvisionerOptions> executionDatabaseOptions,
         ILogger<DockerWorkloadExecutor> logger)
-        : this(containers, options, logger, new ExecutionDatabaseProvisioner(executionDatabaseOptions, logger))
+        : this(containers, images, options, logger, new ExecutionDatabaseProvisioner(executionDatabaseOptions, logger))
     {
     }
 
     internal DockerWorkloadExecutor(
         IContainerOperations containers,
+        IImageOperations images,
         IOptions<DockerWorkloadExecutorOptions> options,
         ILogger<DockerWorkloadExecutor> logger,
         IExecutionDatabaseProvisioner executionDatabaseProvisioner)
     {
         _containers = containers;
+        _images = images;
         _options = options.Value;
         _logger = logger;
         _executionDatabaseProvisioner = executionDatabaseProvisioner;
+        _registryAuth = BuildRegistryAuth(_options);
     }
 
     public async Task<ExecutionHandle> StartAsync(StartCommand command, CancellationToken ct)
     {
         try
         {
+            var pullError = await TryPullImageAsync(command.DockerImage, ct);
             var executionDatabase = await _executionDatabaseProvisioner.ProvisionAsync(command.WorkloadId, ct);
 
-            var response = await _containers.CreateContainerAsync(new CreateContainerParameters
+            CreateContainerResponse response;
+            try
             {
-                Image = command.DockerImage,
-                Labels = new Dictionary<string, string> { ["workload-id"] = command.WorkloadId.ToString() },
-                Env = BuildEnv(executionDatabase),
-                HostConfig = new HostConfig
+                response = await _containers.CreateContainerAsync(new CreateContainerParameters
                 {
-                    NanoCPUs = command.VCpu * 1_000_000_000L,
-                    Memory = command.RamMb * 1024L * 1024L,
-                    RestartPolicy = new RestartPolicy { Name = RestartPolicyKind.No },
-                    // null = Docker's default bridge
-                    NetworkMode = string.IsNullOrWhiteSpace(_options.WorkloadNetwork) ? null : _options.WorkloadNetwork,
-                },
-            }, ct);
+                    Image = command.DockerImage,
+                    Labels = new Dictionary<string, string> { ["workload-id"] = command.WorkloadId.ToString() },
+                    Env = BuildEnv(executionDatabase),
+                    HostConfig = new HostConfig
+                    {
+                        NanoCPUs = command.VCpu * 1_000_000_000L,
+                        Memory = command.RamMb * 1024L * 1024L,
+                        RestartPolicy = new RestartPolicy { Name = RestartPolicyKind.No },
+                        // null = Docker's default bridge
+                        NetworkMode = string.IsNullOrWhiteSpace(_options.WorkloadNetwork) ? null : _options.WorkloadNetwork,
+                    },
+                }, ct);
+            }
+            catch (DockerImageNotFoundException) when (pullError is not null)
+            {
+                // "No such image" alone hides why: report the pull's own error instead.
+                throw new InvalidOperationException($"Image {command.DockerImage} could not be pulled: {pullError}");
+            }
 
             _containerIdsByWorkload[command.WorkloadId] = response.ID;
 
@@ -97,6 +116,70 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         }
 
         return env;
+    }
+
+    /// <summary>
+    /// Pulls the image, since users push it from their own machine and it isn't on this Docker host yet.
+    /// Also refreshes a re-pushed tag. On failure a local copy is still used, so the error is returned,
+    /// not thrown.
+    /// </summary>
+    private async Task<string?> TryPullImageAsync(string image, CancellationToken ct)
+    {
+        string? error;
+        try
+        {
+            var progress = new PullErrorRecorder();
+            await _images.CreateImageAsync(
+                // Without a tag, Docker pulls every tag of the repository.
+                new ImagesCreateParameters { FromImage = image, Tag = HasTagOrDigest(image) ? null : "latest" },
+                RegistryAuthFor(image),
+                progress,
+                ct);
+            error = progress.Error;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            error = ex.Message;
+        }
+
+        if (error is not null)
+        {
+            _logger.LogWarning("Could not pull image {Image}, using a local copy if there is one: {Error}", image, error);
+        }
+
+        return error;
+    }
+
+    private static bool HasTagOrDigest(string image) =>
+        image.Contains('@') || image[(image.LastIndexOf('/') + 1)..].Contains(':');
+
+    /// <summary>Credentials only for the system's own registry, so they're never sent to another one.</summary>
+    private AuthConfig? RegistryAuthFor(string image) =>
+        _registryAuth is not null && image.StartsWith(_registryAuth.ServerAddress + "/", StringComparison.OrdinalIgnoreCase)
+            ? _registryAuth
+            : null;
+
+    private static AuthConfig? BuildRegistryAuth(DockerWorkloadExecutorOptions options) =>
+        string.IsNullOrWhiteSpace(options.RegistryUrl)
+        || string.IsNullOrEmpty(options.RegistryUsername)
+        || string.IsNullOrEmpty(options.RegistryPassword)
+            ? null
+            : new AuthConfig
+            {
+                // Image references name the registry by host[:port], without a scheme.
+                ServerAddress = Regex.Replace(options.RegistryUrl.Trim(), "^[a-zA-Z][a-zA-Z0-9+.-]*://", string.Empty).TrimEnd('/'),
+                Username = options.RegistryUsername,
+                Password = options.RegistryPassword,
+            };
+
+    /// <summary>Keeps the first error the daemon streams during a pull. Reports synchronously, unlike
+    /// Progress&lt;T&gt;, so the error is set when CreateImageAsync returns.</summary>
+    private sealed class PullErrorRecorder : IProgress<JSONMessage>
+    {
+        public string? Error { get; private set; }
+
+        public void Report(JSONMessage value) =>
+            Error ??= value.Error?.Message ?? (string.IsNullOrEmpty(value.ErrorMessage) ? null : value.ErrorMessage);
     }
 
     public Task PauseAsync(Guid workloadId, CancellationToken ct) =>
