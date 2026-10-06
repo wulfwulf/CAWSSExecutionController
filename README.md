@@ -1,8 +1,8 @@
 # Execution Controller
 
-ASP.NET Core service for the Cost-Aware Workload Scheduling System. Instantiates workloads and their
-per-workload Execution Database, follows their computed execution plan, and reports status back to
-Backend API. Moved into its own repository 16/09/2026 for independent scaling — see the main project's
+ASP.NET Core service for the Cost-Aware Workload Scheduling System. Instantiates workloads with an
+output volume each, follows their computed execution plan, reports status back to Backend API, and
+serves each workload's output and logs to Backend API. Moved into its own repository 16/09/2026 for independent scaling — see the main project's
 `backend-api` repo for the authoritative spec.
 
 **Read `../backend-api/CLAUDE.md` before doing any work here** — it is the single source of truth for

@@ -16,11 +16,16 @@ public static class ExecutionEndpoints
         var group = app.MapGroup("/api/execution");
 
         // adoptOnly: the workload already ran, so only its existing container may be adopted, never a new one created.
-        group.MapPost("/start", async (StartCommand command, bool? adoptOnly, IWorkloadExecutor executor, ExecutionWindowScheduler scheduler, HttpRequest request, CancellationToken cancellationToken) =>
+        group.MapPost("/start", async (StartCommand command, bool? adoptOnly, IWorkloadExecutor executor, ExecutionWindowScheduler scheduler, DiskSpaceGuard diskSpaceGuard, HttpRequest request, CancellationToken cancellationToken) =>
         {
             if (!IsAuthorized(request, sharedSecret))
             {
                 return Results.Unauthorized();
+            }
+
+            if (adoptOnly != true && diskSpaceGuard.RefusalReason() is { } refusal)
+            {
+                return Results.Problem(refusal, statusCode: StatusCodes.Status507InsufficientStorage, title: "Insufficient storage");
             }
 
             var handle = adoptOnly == true
