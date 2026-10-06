@@ -15,14 +15,17 @@ public static class ExecutionEndpoints
     {
         var group = app.MapGroup("/api/execution");
 
-        group.MapPost("/start", async (StartCommand command, IWorkloadExecutor executor, ExecutionWindowScheduler scheduler, HttpRequest request, CancellationToken ct) =>
+        // adoptOnly: the workload already ran, so only its existing container may be adopted, never a new one created.
+        group.MapPost("/start", async (StartCommand command, bool? adoptOnly, IWorkloadExecutor executor, ExecutionWindowScheduler scheduler, HttpRequest request, CancellationToken ct) =>
         {
             if (!IsAuthorized(request, sharedSecret))
             {
                 return Results.Unauthorized();
             }
 
-            var handle = await executor.StartAsync(command, ct);
+            var handle = adoptOnly == true
+                ? await executor.AdoptAsync(command, ct)
+                : await executor.StartAsync(command, ct);
             if (!string.IsNullOrEmpty(handle.ContainerId))
             {
                 // Only registered once a container exists, so a failed start isn't resumed later.

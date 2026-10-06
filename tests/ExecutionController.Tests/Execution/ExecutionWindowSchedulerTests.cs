@@ -418,6 +418,23 @@ public sealed class ExecutionWindowSchedulerTests
         Assert.Contains(healthyWorkload, executor.PauseCalls);
     }
 
+    /// <summary>A container adopted as paused inside one of its windows is resumed straight away.</summary>
+    [Fact]
+    public async Task Register_AdoptedPausedInsideAWindow_ResumesTheWorkload()
+    {
+        // Arrange
+        var sut = CreateSut();
+        var workloadId = Guid.NewGuid();
+        sut.Executor.RaiseStatusChanged(new StatusChangedEvent(workloadId, StatusCode.Paused, "adopted", sut.Clock.GetUtcNow()));
+
+        // Act
+        sut.Scheduler.Register(workloadId, [new ExecutionWindow(Epoch.AddHours(-1), Epoch.AddHours(1))]);
+        await Task.Delay(SettleDelay);
+
+        // Assert
+        Assert.Equal([workloadId], sut.Executor.ResumeCalls);
+    }
+
     /// <summary>StopAsync returns promptly even while a loop sleeps on a long delay.</summary>
     [Fact]
     public async Task StopAsync_WorkloadWaitingOnABoundary_CompletesPromptly()
@@ -500,6 +517,9 @@ public sealed class ExecutionWindowSchedulerTests
 #pragma warning restore CS0067
 
         public Task<ExecutionHandle> StartAsync(StartCommand command, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public Task<ExecutionHandle> AdoptAsync(StartCommand command, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
 
         public Task PauseAsync(Guid workloadId, CancellationToken cancellationToken)

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Text.RegularExpressions;
 using Contracts;
 using Docker.DotNet;
@@ -11,11 +12,19 @@ namespace ExecutionController.Execution;
 
 /// <summary>
 /// The only class that calls Docker.DotNet. A failure for one workload is turned into a Failed
-/// StatusChangedEvent and never thrown (R.2). Uses IContainerOperations, the container lifecycle subset
-/// of IDockerClient, and IImageOperations to pull workload images.
+/// StatusChangedEvent and never thrown (R.2), except a failed container lookup at start, which leaves the
+/// workload's state unknown and is thrown so the caller retries. Uses IContainerOperations, the container
+/// lifecycle subset of IDockerClient, and IImageOperations to pull workload images.
+///
+/// Containers carry the <see cref="WorkloadIdLabel"/> label, so a workload's container is found in Docker
+/// rather than only in memory: a repeated start adopts it instead of creating another one.
 /// </summary>
 public sealed class DockerWorkloadExecutor : IWorkloadExecutor
 {
+    internal const string WorkloadIdLabel = "workload-id";
+    internal const string MissingContainerStatusText =
+        "Its container no longer exists, so it can't be resumed; start it again as a new workload";
+
     private readonly IContainerOperations _containers;
     private readonly IImageOperations _images;
     private readonly DockerWorkloadExecutorOptions _options;
@@ -28,6 +37,12 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
 
     // Ensures a terminal status is reported exactly once, whether from StopAsync or the exit watcher.
     private readonly ConcurrentDictionary<Guid, byte> _terminalStatusReported = new();
+
+    // Serializes starts per workload, so two concurrent starts can't both create a container.
+    private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _startLocks = new();
+
+    // Containers with a running exit watcher, so adopting one again doesn't add a second watcher.
+    private readonly ConcurrentDictionary<string, byte> _watchedContainers = new();
 
     public event EventHandler<StatusChangedEvent>? StatusChanged;
 
@@ -56,7 +71,40 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         _registryAuth = BuildRegistryAuth(_options);
     }
 
-    public async Task<ExecutionHandle> StartAsync(StartCommand command, CancellationToken ct)
+    public Task<ExecutionHandle> StartAsync(StartCommand command, CancellationToken cancellationToken) =>
+        StartOrAdoptAsync(command, createIfMissing: true, cancellationToken);
+
+    public Task<ExecutionHandle> AdoptAsync(StartCommand command, CancellationToken cancellationToken) =>
+        StartOrAdoptAsync(command, createIfMissing: false, cancellationToken);
+
+    private async Task<ExecutionHandle> StartOrAdoptAsync(StartCommand command, bool createIfMissing, CancellationToken cancellationToken)
+    {
+        var startLock = _startLocks.GetOrAdd(command.WorkloadId, _ => new SemaphoreSlim(1, 1));
+        await startLock.WaitAsync(cancellationToken);
+        try
+        {
+            var existing = await FindContainerAsync(command.WorkloadId, cancellationToken);
+            if (existing is not null)
+            {
+                return await AdoptContainerAsync(command.WorkloadId, existing, cancellationToken);
+            }
+
+            if (!createIfMissing)
+            {
+                _logger.LogWarning("No container to adopt for workload {WorkloadId}", command.WorkloadId);
+                RaiseTerminalOnce(command.WorkloadId, StatusCode.Failed, MissingContainerStatusText);
+                return new ExecutionHandle(command.WorkloadId, string.Empty);
+            }
+
+            return await CreateAndStartAsync(command, cancellationToken);
+        }
+        finally
+        {
+            startLock.Release();
+        }
+    }
+
+    private async Task<ExecutionHandle> CreateAndStartAsync(StartCommand command, CancellationToken ct)
     {
         try
         {
@@ -69,7 +117,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
                 response = await _containers.CreateContainerAsync(new CreateContainerParameters
                 {
                     Image = command.DockerImage,
-                    Labels = new Dictionary<string, string> { ["workload-id"] = command.WorkloadId.ToString() },
+                    Labels = new Dictionary<string, string> { [WorkloadIdLabel] = command.WorkloadId.ToString() },
                     Env = BuildEnv(executionDatabase),
                     HostConfig = new HostConfig
                     {
@@ -96,7 +144,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
             }
 
             Raise(command.WorkloadId, StatusCode.Running, "Container started");
-            _ = WatchForExitAsync(command.WorkloadId, response.ID);
+            WatchForExit(command.WorkloadId, response.ID);
             return new ExecutionHandle(command.WorkloadId, response.ID);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -106,6 +154,86 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
             return new ExecutionHandle(command.WorkloadId, string.Empty);
         }
     }
+
+    /// <summary>The workload's newest container, found by its label, or null if it has none.</summary>
+    private async Task<ContainerInspectResponse?> FindContainerAsync(Guid workloadId, CancellationToken cancellationToken)
+    {
+        var containers = await _containers.ListContainersAsync(new ContainersListParameters
+        {
+            All = true,
+            Filters = new Dictionary<string, IDictionary<string, bool>>
+            {
+                ["label"] = new Dictionary<string, bool> { [$"{WorkloadIdLabel}={workloadId}"] = true },
+            },
+        }, cancellationToken);
+
+        var newest = containers.MaxBy(container => container.Created);
+        return newest is null ? null : await _containers.InspectContainerAsync(newest.ID, cancellationToken);
+    }
+
+    /// <summary>
+    /// Tracks an existing container and reports its actual state: running and paused containers are
+    /// watched for exit again, an exited one is reported as Completed or Failed by its exit code, and one
+    /// that was created but never started is started.
+    /// </summary>
+    private async Task<ExecutionHandle> AdoptContainerAsync(Guid workloadId, ContainerInspectResponse container, CancellationToken cancellationToken)
+    {
+        _containerIdsByWorkload[workloadId] = container.ID;
+        var state = container.State;
+        _logger.LogInformation("Adopting container {ContainerId} ({State}) for workload {WorkloadId}", container.ID, state?.Status, workloadId);
+
+        switch (state?.Status)
+        {
+            case "running":
+                Raise(workloadId, StatusCode.Running, "Existing container adopted; running");
+                WatchForExit(workloadId, container.ID);
+                break;
+            case "paused":
+                Raise(workloadId, StatusCode.Paused, "Existing container adopted; paused");
+                WatchForExit(workloadId, container.ID);
+                break;
+            case "exited" or "dead":
+                RaiseTerminalOnce(
+                    workloadId,
+                    state.ExitCode == 0 ? StatusCode.Completed : StatusCode.Failed,
+                    state.ExitCode == 0 ? "Container exited on its own" : $"Container exited with code {state.ExitCode}",
+                    ParseDockerTimestamp(state.FinishedAt));
+                break;
+            case "created":
+                await StartCreatedContainerAsync(workloadId, container.ID, cancellationToken);
+                break;
+            default:
+                RaiseTerminalOnce(workloadId, StatusCode.Failed, $"Container is in unexpected state '{state?.Status}'");
+                break;
+        }
+
+        return new ExecutionHandle(workloadId, container.ID);
+    }
+
+    private async Task StartCreatedContainerAsync(Guid workloadId, string containerId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (!await _containers.StartContainerAsync(containerId, new ContainerStartParameters(), cancellationToken))
+            {
+                throw new InvalidOperationException($"Docker refused to start container {containerId}");
+            }
+
+            Raise(workloadId, StatusCode.Running, "Container started");
+            WatchForExit(workloadId, containerId);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Starting the existing container failed for workload {WorkloadId}", workloadId);
+            RaiseTerminalOnce(workloadId, StatusCode.Failed, $"Start failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>Docker's FinishedAt, or null when it's unset or unreadable.</summary>
+    private static DateTimeOffset? ParseDockerTimestamp(string? value) =>
+        DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var timestamp) && timestamp.Year > 1
+            ? timestamp
+            : null;
 
     private static List<string> BuildEnv(ExecutionDatabaseHandle executionDatabase)
     {
@@ -204,6 +332,14 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
             RaiseTerminalOnce(workloadId, StatusCode.Completed, "Container stopped");
         });
 
+    private void WatchForExit(Guid workloadId, string containerId)
+    {
+        if (_watchedContainers.TryAdd(containerId, 0))
+        {
+            _ = WatchForExitAsync(workloadId, containerId);
+        }
+    }
+
     /// <summary>
     /// Reports Completed/Failed when the container exits on its own. Runs for the container's lifetime,
     /// independent of StartAsync's cancellation token, and never throws (R.2).
@@ -229,18 +365,19 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         }
     }
 
-    private void RaiseTerminalOnce(Guid workloadId, string statusCode, string statusText)
+    private void RaiseTerminalOnce(Guid workloadId, string statusCode, string statusText, DateTimeOffset? timestampUtc = null)
     {
         if (_terminalStatusReported.TryAdd(workloadId, 0))
         {
-            Raise(workloadId, statusCode, statusText);
+            Raise(workloadId, statusCode, statusText, timestampUtc);
         }
     }
 
     /// <summary>
     /// Runs a Docker operation on the workload's container and turns any failure, including an unknown
     /// workload, into a Failed event (R.2). Uses RaiseTerminalOnce, so a failure after a terminal status
-    /// was already reported (e.g. pausing a container that just exited) is only logged.
+    /// was already reported (e.g. pausing a container that just exited) is only logged. A container not
+    /// tracked in memory, e.g. after a restart, is looked up by its label.
     /// </summary>
     private async Task RunIsolated(Guid workloadId, Func<string, Task> operation)
     {
@@ -248,7 +385,9 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         {
             if (!_containerIdsByWorkload.TryGetValue(workloadId, out var containerId))
             {
-                throw new InvalidOperationException($"No tracked container for workload {workloadId}");
+                containerId = (await FindContainerAsync(workloadId, CancellationToken.None))?.ID
+                    ?? throw new InvalidOperationException($"No container for workload {workloadId}");
+                _containerIdsByWorkload[workloadId] = containerId;
             }
 
             await operation(containerId);
@@ -260,6 +399,6 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         }
     }
 
-    private void Raise(Guid workloadId, string statusCode, string statusText) =>
-        StatusChanged?.Invoke(this, new StatusChangedEvent(workloadId, statusCode, statusText, DateTimeOffset.UtcNow));
+    private void Raise(Guid workloadId, string statusCode, string statusText, DateTimeOffset? timestampUtc = null) =>
+        StatusChanged?.Invoke(this, new StatusChangedEvent(workloadId, statusCode, statusText, timestampUtc ?? DateTimeOffset.UtcNow));
 }

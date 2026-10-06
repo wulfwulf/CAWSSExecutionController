@@ -20,6 +20,7 @@ public sealed class ExecutionEndpointsTests : IAsyncDisposable
     private const string SecretHeaderName = "X-Execution-Controller-Secret";
     private const string Secret = "test-shared-secret";
     private const string StartPath = "/api/execution/start";
+    private const string AdoptOnlyStartPath = StartPath + "?adoptOnly=true";
 
     private readonly WebApplication _app;
     private readonly HttpClient _client;
@@ -113,6 +114,39 @@ public sealed class ExecutionEndpointsTests : IAsyncDisposable
         // Assert
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         Assert.Empty(_executor.PauseCalls);
+    }
+
+    [Fact]
+    public async Task Start_AdoptOnly_AdoptsInsteadOfStarting()
+    {
+        // Arrange
+        UseSecret(Secret);
+        var workloadId = Guid.NewGuid();
+
+        // Act
+        var response = await _client.PostAsJsonAsync(AdoptOnlyStartPath, NewStartCommand(workloadId));
+
+        // Assert
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal([workloadId], _executor.AdoptCalls.Select(command => command.WorkloadId));
+        Assert.Empty(_executor.StartCalls);
+    }
+
+    /// <summary>P.1: an adopted workload's windows are registered again, so it is paused outside them.</summary>
+    [Fact]
+    public async Task Start_AdoptOnlyOutsideTheFirstWindow_SchedulerPausesTheAdoptedWorkload()
+    {
+        // Arrange
+        UseSecret(Secret);
+        var workloadId = Guid.NewGuid();
+        var command = NewStartCommand(workloadId, startsInHours: 1);
+
+        // Act
+        await _client.PostAsJsonAsync(AdoptOnlyStartPath, command);
+        await WaitForPauseCallAsync();
+
+        // Assert
+        Assert.Equal([workloadId], _executor.PauseCalls);
     }
 
     [Fact]

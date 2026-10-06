@@ -9,6 +9,7 @@ namespace ExecutionController.Tests.Fakes;
 public sealed class FakeWorkloadExecutor : IWorkloadExecutor
 {
     public List<StartCommand> StartCalls { get; } = [];
+    public List<StartCommand> AdoptCalls { get; } = [];
     public List<Guid> PauseCalls { get; } = [];
     public List<Guid> ResumeCalls { get; } = [];
     public List<Guid> StopCalls { get; } = [];
@@ -24,6 +25,12 @@ public sealed class FakeWorkloadExecutor : IWorkloadExecutor
     public Task<ExecutionHandle> StartAsync(StartCommand command, CancellationToken ct)
     {
         StartCalls.Add(command);
+        return Task.FromResult(OnStart(command));
+    }
+
+    public Task<ExecutionHandle> AdoptAsync(StartCommand command, CancellationToken cancellationToken)
+    {
+        AdoptCalls.Add(command);
         return Task.FromResult(OnStart(command));
     }
 
