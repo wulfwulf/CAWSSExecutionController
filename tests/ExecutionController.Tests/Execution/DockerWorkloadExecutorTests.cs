@@ -18,6 +18,7 @@ public class DockerWorkloadExecutorTests
     private const string RegistryPassword = "registry-password";
     private const string SystemRegistryImage = RegistryHost + "/alice/trainer:v1";
     private const string NoSuchImage = "No such image";
+    private const string PullFailedText = "could not be pulled";
 
     [Fact]
     public async Task StartAsync_ConfiguredWorkloadNetwork_InjectsDatabaseConnectionAndJoinsTheNetwork()
@@ -326,7 +327,7 @@ public class DockerWorkloadExecutorTests
         // Assert
         var failed = Assert.Single(events);
         Assert.Contains(NoSuchImage, failed.StatusText);
-        Assert.DoesNotContain("could not be pulled", failed.StatusText);
+        Assert.DoesNotContain(PullFailedText, failed.StatusText);
     }
 
     [Fact]

@@ -118,12 +118,9 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         return env;
     }
 
-    /// <summary>
-    /// Pulls the image, since users push it from their own machine and it isn't on this Docker host yet.
-    /// Also refreshes a re-pushed tag. On failure a local copy is still used, so the error is returned,
-    /// not thrown.
-    /// </summary>
-    private async Task<string?> TryPullImageAsync(string image, CancellationToken ct)
+    /// <summary>Pulls the image users pushed from their own machine. Returns the error instead of throwing,
+    /// since a local copy can still be used.</summary>
+    private async Task<string?> TryPullImageAsync(string image, CancellationToken cancellationToken)
     {
         string? error;
         try
@@ -134,7 +131,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
                 new ImagesCreateParameters { FromImage = image, Tag = HasTagOrDigest(image) ? null : "latest" },
                 RegistryAuthFor(image),
                 progress,
-                ct);
+                cancellationToken);
             error = progress.Error;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

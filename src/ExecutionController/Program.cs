@@ -56,7 +56,7 @@ var dockerClient = string.IsNullOrWhiteSpace(dockerHost)
 
 builder.Services.AddSingleton<IDockerClient>(dockerClient);
 builder.Services.AddSingleton(sp => sp.GetRequiredService<IDockerClient>().Containers);
-builder.Services.AddSingleton(sp => sp.GetRequiredService<IDockerClient>().Images);
+builder.Services.AddSingleton(serviceProvider => serviceProvider.GetRequiredService<IDockerClient>().Images);
 builder.Services.AddSingleton<IWorkloadExecutor, DockerWorkloadExecutor>();
 
 builder.Services.AddHttpClient<ILogRepository, CouchDbLogRepository>();
