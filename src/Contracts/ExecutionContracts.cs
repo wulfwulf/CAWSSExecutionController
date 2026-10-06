@@ -2,12 +2,20 @@ namespace Contracts;
 
 public sealed record ExecutionWindow(DateTimeOffset StartUtc, DateTimeOffset EndUtc);
 
+/// <param name="OutputPath">Where the workload's output volume is mounted in its container (US 4.7); null
+/// means <see cref="OutputVolume.DefaultPath"/>.</param>
 public sealed record StartCommand(
     Guid WorkloadId,
     string DockerImage,
     int VCpu,
     int RamMb,
-    IReadOnlyList<ExecutionWindow> ExecutionWindows);
+    IReadOnlyList<ExecutionWindow> ExecutionWindows,
+    string? OutputPath = null);
+
+public static class OutputVolume
+{
+    public const string DefaultPath = "/data/output";
+}
 
 public sealed record ExecutionHandle(Guid WorkloadId, string ContainerId);
 

@@ -57,8 +57,10 @@ var dockerClient = string.IsNullOrWhiteSpace(dockerHost)
 builder.Services.AddSingleton<IDockerClient>(dockerClient);
 builder.Services.AddSingleton(sp => sp.GetRequiredService<IDockerClient>().Containers);
 builder.Services.AddSingleton(serviceProvider => serviceProvider.GetRequiredService<IDockerClient>().Images);
+builder.Services.AddSingleton(serviceProvider => serviceProvider.GetRequiredService<IDockerClient>().Volumes);
 builder.Services.AddSingleton<HostBootTime>();
 builder.Services.AddSingleton<IWorkloadExecutor, DockerWorkloadExecutor>();
+builder.Services.AddSingleton<IWorkloadOutputStore, DockerWorkloadOutputStore>();
 
 builder.Services.AddHttpClient<ILogRepository, CouchDbLogRepository>();
 
@@ -74,5 +76,6 @@ builder.Services.AddHostedService<ExecutionControllerHostedService>();
 var app = builder.Build();
 
 app.MapExecutionEndpoints(sharedSecret);
+app.MapWorkloadOutputEndpoints(sharedSecret);
 
 app.Run();

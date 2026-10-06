@@ -15,18 +15,18 @@ namespace ExecutionController.Execution;
 /// The only class that calls Docker.DotNet. A failure for one workload is turned into a Failed
 /// StatusChangedEvent and never thrown (R.2), except a failed container lookup at start, which leaves the
 /// workload's state unknown, and a failed pause or resume, which leaves the container as it was; both are
-/// thrown so the caller retries. Uses IContainerOperations, the container
-/// lifecycle subset of IDockerClient, and IImageOperations to pull workload images.
+/// thrown so the caller retries. Uses IContainerOperations, the container lifecycle subset of IDockerClient,
+/// IImageOperations to pull workload images and IVolumeOperations for output volumes.
 ///
-/// Containers carry the <see cref="WorkloadIdLabel"/> label, so a workload's container is found in Docker
-/// rather than only in memory: a repeated start adopts it instead of creating another one, and starts it
-/// again if it was interrupted (<see cref="WasInterrupted"/>) rather than finished. Each container is also
-/// named after its workload (<see cref="ContainerName"/>), so Docker rejects a second one when two starts
-/// race, and the later start adopts the container the earlier one created.
+/// Containers carry the <see cref="WorkloadContainerLookup.WorkloadIdLabel"/> label, so a workload's
+/// container is found in Docker rather than only in memory: a repeated start adopts it, with the output
+/// volume it was created with, instead of creating another one, and starts it again if it was interrupted
+/// (<see cref="WasInterrupted"/>) rather than finished. Each container is also named after its workload
+/// (<see cref="ContainerName"/>), so Docker rejects a second one when two starts race, and the later start
+/// adopts the container the earlier one created.
 /// </summary>
 public sealed class DockerWorkloadExecutor : IWorkloadExecutor
 {
-    internal const string WorkloadIdLabel = "workload-id";
     internal const string ContainerNamePrefix = "cawss-workload-";
     internal const string MissingContainerStatusText =
         "Its container no longer exists, so it can't be resumed; start it again as a new workload";
@@ -42,6 +42,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
 
     private readonly IContainerOperations _containers;
     private readonly IImageOperations _images;
+    private readonly IVolumeOperations _volumes;
     private readonly DockerWorkloadExecutorOptions _options;
     private readonly ILogger<DockerWorkloadExecutor> _logger;
     private readonly IExecutionDatabaseProvisioner _executionDatabaseProvisioner;
@@ -62,17 +63,19 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
     public DockerWorkloadExecutor(
         IContainerOperations containers,
         IImageOperations images,
+        IVolumeOperations volumes,
         IOptions<DockerWorkloadExecutorOptions> options,
         IOptions<ExecutionDatabaseProvisionerOptions> executionDatabaseOptions,
         HostBootTime hostBootTime,
         ILogger<DockerWorkloadExecutor> logger)
-        : this(containers, images, options, logger, new ExecutionDatabaseProvisioner(executionDatabaseOptions, logger), hostBootTime)
+        : this(containers, images, volumes, options, logger, new ExecutionDatabaseProvisioner(executionDatabaseOptions, logger), hostBootTime)
     {
     }
 
     internal DockerWorkloadExecutor(
         IContainerOperations containers,
         IImageOperations images,
+        IVolumeOperations volumes,
         IOptions<DockerWorkloadExecutorOptions> options,
         ILogger<DockerWorkloadExecutor> logger,
         IExecutionDatabaseProvisioner executionDatabaseProvisioner,
@@ -80,6 +83,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
     {
         _containers = containers;
         _images = images;
+        _volumes = volumes;
         _options = options.Value;
         _logger = logger;
         _executionDatabaseProvisioner = executionDatabaseProvisioner;
@@ -119,6 +123,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         {
             var pullError = await TryPullImageAsync(command.DockerImage, cancellationToken);
             var executionDatabase = await _executionDatabaseProvisioner.ProvisionAsync(command.WorkloadId, cancellationToken);
+            var outputVolume = await CreateOutputVolumeAsync(command.WorkloadId, cancellationToken);
 
             CreateContainerResponse response;
             try
@@ -127,7 +132,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
                 {
                     Name = ContainerName(command.WorkloadId),
                     Image = command.DockerImage,
-                    Labels = new Dictionary<string, string> { [WorkloadIdLabel] = command.WorkloadId.ToString() },
+                    Labels = new Dictionary<string, string> { [WorkloadContainerLookup.WorkloadIdLabel] = command.WorkloadId.ToString() },
                     Env = BuildEnv(executionDatabase),
                     HostConfig = new HostConfig
                     {
@@ -136,6 +141,10 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
                         RestartPolicy = new RestartPolicy { Name = RestartPolicyKind.No },
                         // null = Docker's default bridge
                         NetworkMode = string.IsNullOrWhiteSpace(_options.WorkloadNetwork) ? null : _options.WorkloadNetwork,
+                        Mounts =
+                        [
+                            new Mount { Type = "volume", Source = outputVolume, Target = command.OutputPath ?? OutputVolume.DefaultPath },
+                        ],
                     },
                 }, cancellationToken);
             }
@@ -188,20 +197,10 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         return new ExecutionHandle(workloadId, container.ID);
     }
 
-    /// <summary>The workload's newest container, found by its label, or null if it has none.</summary>
     private async Task<ContainerInspectResponse?> FindContainerAsync(Guid workloadId, CancellationToken cancellationToken)
     {
-        var containers = await _containers.ListContainersAsync(new ContainersListParameters
-        {
-            All = true,
-            Filters = new Dictionary<string, IDictionary<string, bool>>
-            {
-                ["label"] = new Dictionary<string, bool> { [$"{WorkloadIdLabel}={workloadId}"] = true },
-            },
-        }, cancellationToken);
-
-        var newest = containers.MaxBy(container => container.Created);
-        return newest is null ? null : await _containers.InspectContainerAsync(newest.ID, cancellationToken);
+        var containerId = await _containers.FindNewestWorkloadContainerIdAsync(workloadId, cancellationToken);
+        return containerId is null ? null : await _containers.InspectContainerAsync(containerId, cancellationToken);
     }
 
     /// <summary>
@@ -293,6 +292,18 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var timestamp) && timestamp.Year > 1
             ? timestamp
             : null;
+
+    /// <summary>Creates the workload's output volume, labelled with its id. Docker returns the existing
+    /// volume when it is already there.</summary>
+    private async Task<string> CreateOutputVolumeAsync(Guid workloadId, CancellationToken cancellationToken)
+    {
+        var volume = await _volumes.CreateAsync(new VolumesCreateParameters
+        {
+            Name = WorkloadOutputVolume.NameFor(workloadId),
+            Labels = new Dictionary<string, string> { [WorkloadContainerLookup.WorkloadIdLabel] = workloadId.ToString() },
+        }, cancellationToken);
+        return volume.Name;
+    }
 
     private static List<string> BuildEnv(ExecutionDatabaseHandle executionDatabase)
     {
@@ -415,7 +426,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
     {
         if (!_containerIdsByWorkload.TryGetValue(workloadId, out var containerId))
         {
-            containerId = (await FindContainerAsync(workloadId, CancellationToken.None))?.ID;
+            containerId = await _containers.FindNewestWorkloadContainerIdAsync(workloadId, CancellationToken.None);
             if (containerId is not null)
             {
                 _containerIdsByWorkload[workloadId] = containerId;
