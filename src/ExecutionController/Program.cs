@@ -27,6 +27,10 @@ builder.Services.Configure<DockerWorkloadExecutorOptions>(o =>
     configuration.GetSection(DockerWorkloadExecutorOptions.SectionName).Bind(o);
     // Optional: the network, containing only Postgres, that workloads join.
     o.WorkloadNetwork = configuration["EXECUTION_WORKLOAD_NETWORK"] ?? o.WorkloadNetwork;
+    // Optional: lets workload images be pulled from the system registry. Unset = anonymous pulls only.
+    o.RegistryUrl = configuration["DOCKER_REGISTRY_PUBLIC_URL"] ?? o.RegistryUrl;
+    o.RegistryUsername = configuration["DOCKER_REGISTRY_API_USERNAME"] ?? o.RegistryUsername;
+    o.RegistryPassword = configuration["DOCKER_REGISTRY_API_PASSWORD"] ?? o.RegistryPassword;
 });
 
 // Per-workload Execution Database: a schema and role on Backend API's Postgres server (same env var).
@@ -52,6 +56,7 @@ var dockerClient = string.IsNullOrWhiteSpace(dockerHost)
 
 builder.Services.AddSingleton<IDockerClient>(dockerClient);
 builder.Services.AddSingleton(sp => sp.GetRequiredService<IDockerClient>().Containers);
+builder.Services.AddSingleton(serviceProvider => serviceProvider.GetRequiredService<IDockerClient>().Images);
 builder.Services.AddSingleton<IWorkloadExecutor, DockerWorkloadExecutor>();
 
 builder.Services.AddHttpClient<ILogRepository, CouchDbLogRepository>();

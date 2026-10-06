@@ -10,4 +10,11 @@ public sealed class DockerWorkloadExecutorOptions
     /// <summary>Network workload containers join (EXECUTION_WORKLOAD_NETWORK). It should contain only
     /// Postgres. Unset = Docker's default bridge, where Postgres can't be reached.</summary>
     public string? WorkloadNetwork { get; set; }
+
+    /// <summary>The system registry as users push to it (DOCKER_REGISTRY_PUBLIC_URL), e.g.
+    /// https://host:5443. Images under its host are pulled with the credentials below; others anonymously.</summary>
+    public string? RegistryUrl { get; set; }
+
+    public string? RegistryUsername { get; set; }
+    public string? RegistryPassword { get; set; }
 }
