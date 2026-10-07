@@ -13,7 +13,8 @@ namespace ExecutionController.Execution;
 /// <summary>
 /// The only class that calls Docker.DotNet. A failure for one workload is turned into a Failed
 /// StatusChangedEvent and never thrown (R.2), except a failed container lookup at start, which leaves the
-/// workload's state unknown and is thrown so the caller retries. Uses IContainerOperations, the container
+/// workload's state unknown, and a failed pause or resume, which leaves the container as it was; both are
+/// thrown so the caller retries. Uses IContainerOperations, the container
 /// lifecycle subset of IDockerClient, and IImageOperations to pull workload images.
 ///
 /// Containers carry the <see cref="WorkloadIdLabel"/> label, so a workload's container is found in Docker
@@ -26,6 +27,9 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
     internal const string MissingContainerStatusText =
         "Its container no longer exists, so it can't be resumed; start it again as a new workload";
     internal const string RestartedStatusText = "Container was interrupted before it finished; started again";
+
+    private const string RunningDockerState = "running";
+    private const string PausedDockerState = "paused";
 
     // 128 + signal number: what Docker reports for a process killed by SIGKILL or SIGTERM.
     private const long KilledBySigkillExitCode = 137;
@@ -345,18 +349,63 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
     }
 
     public Task PauseAsync(Guid workloadId, CancellationToken ct) =>
-        RunIsolated(workloadId, async containerId =>
-        {
-            await _containers.PauseContainerAsync(containerId, ct);
-            Raise(workloadId, StatusCode.Paused, "Container paused");
-        });
+        TransitionAsync(workloadId, PausedDockerState, StatusCode.Paused, "Container paused",
+            containerId => _containers.PauseContainerAsync(containerId, ct));
 
     public Task ResumeAsync(Guid workloadId, CancellationToken ct) =>
-        RunIsolated(workloadId, async containerId =>
+        TransitionAsync(workloadId, RunningDockerState, StatusCode.Running, "Container resumed",
+            containerId => _containers.UnpauseContainerAsync(containerId, ct));
+
+    /// <summary>
+    /// Pauses or resumes the workload's container and reports its new status. A Docker failure is thrown
+    /// and never reported as Failed, since the workload itself is unharmed (R.1), unless the container
+    /// already is in the requested state, e.g. after a call that timed out but took effect. Only a workload
+    /// whose container no longer exists is reported Failed.
+    /// </summary>
+    private async Task TransitionAsync(Guid workloadId, string dockerState, string statusCode, string statusText, Func<string, Task> transition)
+    {
+        var containerId = await FindTrackedContainerIdAsync(workloadId);
+        if (containerId is null)
         {
-            await _containers.UnpauseContainerAsync(containerId, ct);
-            Raise(workloadId, StatusCode.Running, "Container resumed");
-        });
+            RaiseTerminalOnce(workloadId, StatusCode.Failed, MissingContainerStatusText);
+            return;
+        }
+
+        try
+        {
+            await transition(containerId);
+        }
+        catch (DockerContainerNotFoundException)
+        {
+            RaiseTerminalOnce(workloadId, StatusCode.Failed, MissingContainerStatusText);
+            return;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            if ((await _containers.InspectContainerAsync(containerId, CancellationToken.None)).State?.Status != dockerState)
+            {
+                throw;
+            }
+        }
+
+        Raise(workloadId, statusCode, statusText);
+    }
+
+    /// <summary>The workload's container id; an untracked one, e.g. after a restart, is looked up by its label.</summary>
+    /// <returns>Null if the workload has no container.</returns>
+    private async Task<string?> FindTrackedContainerIdAsync(Guid workloadId)
+    {
+        if (!_containerIdsByWorkload.TryGetValue(workloadId, out var containerId))
+        {
+            containerId = (await FindContainerAsync(workloadId, CancellationToken.None))?.ID;
+            if (containerId is not null)
+            {
+                _containerIdsByWorkload[workloadId] = containerId;
+            }
+        }
+
+        return containerId;
+    }
 
     public Task StopAsync(Guid workloadId, CancellationToken ct) =>
         RunIsolated(workloadId, async containerId =>
@@ -425,20 +474,14 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
     /// <summary>
     /// Runs a Docker operation on the workload's container and turns any failure, including an unknown
     /// workload, into a Failed event (R.2). Uses RaiseTerminalOnce, so a failure after a terminal status
-    /// was already reported (e.g. pausing a container that just exited) is only logged. A container not
-    /// tracked in memory, e.g. after a restart, is looked up by its label.
+    /// was already reported (e.g. stopping a container that just exited) is only logged.
     /// </summary>
     private async Task RunIsolated(Guid workloadId, Func<string, Task> operation)
     {
         try
         {
-            if (!_containerIdsByWorkload.TryGetValue(workloadId, out var containerId))
-            {
-                containerId = (await FindContainerAsync(workloadId, CancellationToken.None))?.ID
-                    ?? throw new InvalidOperationException($"No container for workload {workloadId}");
-                _containerIdsByWorkload[workloadId] = containerId;
-            }
-
+            var containerId = await FindTrackedContainerIdAsync(workloadId)
+                ?? throw new InvalidOperationException($"No container for workload {workloadId}");
             await operation(containerId);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

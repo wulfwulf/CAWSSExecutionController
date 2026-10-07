@@ -987,7 +987,7 @@ public class DockerWorkloadExecutorTests
     /// <summary>A pause failing (409) after the container already exited and reported Completed must
     /// not add a Failed status.</summary>
     [Fact]
-    public async Task PauseAsync_ContainerAlreadyExited_KeepsTheCompletedStatus()
+    public async Task PauseAsync_ContainerAlreadyExited_ReportsNoFailedStatus()
     {
         // Arrange
         var workloadId = Guid.NewGuid();
@@ -1002,12 +1002,113 @@ public class DockerWorkloadExecutorTests
         await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
 
         // Act
-        await executor.PauseAsync(workloadId, CancellationToken.None);
+        await Record.ExceptionAsync(() => executor.PauseAsync(workloadId, CancellationToken.None));
 
         // Assert
         Assert.Equal(
             StatusCode.Completed,
             Assert.Single(events, statusChangedEvent => statusChangedEvent.StatusCode is StatusCode.Completed or StatusCode.Failed).StatusCode);
+    }
+
+    /// <summary>R.1: the container is left as it was and the caller retries; the workload isn't failed.</summary>
+    [Fact]
+    public async Task PauseAsync_DockerFails_ThrowsWithoutReportingAStatus()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var containers = new FakeContainerOperations
+        {
+            OnPause = _ => throw new DockerApiException(HttpStatusCode.InternalServerError, "cgroup freeze failed"),
+        };
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = RunningState });
+        var executor = CreateExecutor(containers);
+        var events = RecordEvents(executor);
+
+        // Act
+        var exception = await Record.ExceptionAsync(() => executor.PauseAsync(workloadId, CancellationToken.None));
+
+        // Assert
+        Assert.IsType<DockerApiException>(exception);
+        Assert.Empty(events);
+    }
+
+    [Fact]
+    public async Task ResumeAsync_DockerFails_ThrowsWithoutReportingAStatus()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var containers = new FakeContainerOperations
+        {
+            OnUnpause = _ => throw new DockerApiException(HttpStatusCode.InternalServerError, "cgroup thaw failed"),
+        };
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = PausedState });
+        var executor = CreateExecutor(containers);
+        var events = RecordEvents(executor);
+
+        // Act
+        var exception = await Record.ExceptionAsync(() => executor.ResumeAsync(workloadId, CancellationToken.None));
+
+        // Assert
+        Assert.IsType<DockerApiException>(exception);
+        Assert.Empty(events);
+    }
+
+    /// <summary>E.g. an earlier pause timed out but took effect, and Docker now answers 409.</summary>
+    [Fact]
+    public async Task PauseAsync_DockerFailsButTheContainerIsPaused_ReportsPaused()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var containers = new FakeContainerOperations
+        {
+            OnPause = _ => throw new DockerApiException(HttpStatusCode.Conflict, "container is already paused"),
+        };
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = PausedState });
+        var executor = CreateExecutor(containers);
+        var events = RecordEvents(executor);
+
+        // Act
+        await executor.PauseAsync(workloadId, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(StatusCode.Paused, Assert.Single(events).StatusCode);
+    }
+
+    [Fact]
+    public async Task ResumeAsync_ContainerRemoved_ReportsFailed()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var containers = new FakeContainerOperations
+        {
+            OnUnpause = _ => throw new DockerContainerNotFoundException(HttpStatusCode.NotFound, "No such container"),
+        };
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = PausedState });
+        var executor = CreateExecutor(containers);
+        var events = RecordEvents(executor);
+
+        // Act
+        await executor.ResumeAsync(workloadId, CancellationToken.None);
+
+        // Assert
+        var failed = Assert.Single(events);
+        Assert.Equal(StatusCode.Failed, failed.StatusCode);
+        Assert.Equal(MissingContainerStatusText, failed.StatusText);
+    }
+
+    /// <summary>Without Docker the container's state is unknown, so the caller retries.</summary>
+    [Fact]
+    public async Task PauseAsync_ContainerLookupFails_Throws()
+    {
+        // Arrange
+        var containers = new FakeContainerOperations { OnList = _ => throw new InvalidOperationException("daemon unreachable") };
+        var executor = CreateExecutor(containers);
+
+        // Act
+        var exception = await Record.ExceptionAsync(() => executor.PauseAsync(Guid.NewGuid(), CancellationToken.None));
+
+        // Assert
+        Assert.IsType<InvalidOperationException>(exception);
     }
 
     /// <summary>R.1: resume reuses the same container, so the workload's state survives.</summary>
@@ -1058,6 +1159,21 @@ public class DockerWorkloadExecutorTests
 
         // Assert
         Assert.Equal([workloadId], provisioner.ProvisionedWorkloadIds);
+    }
+
+    [Fact]
+    public async Task StopAsync_UntrackedWorkload_ReportsFailedWithoutThrowing()
+    {
+        // Arrange
+        var executor = CreateExecutor(new FakeContainerOperations());
+        var events = RecordEvents(executor);
+
+        // Act
+        var exception = await Record.ExceptionAsync(() => executor.StopAsync(Guid.NewGuid(), CancellationToken.None));
+
+        // Assert
+        Assert.Null(exception);
+        Assert.Equal(StatusCode.Failed, Assert.Single(events).StatusCode);
     }
 
     [Fact]

@@ -16,7 +16,11 @@ public interface IWorkloadExecutor
     /// workload without a container is reported as Failed.</summary>
     Task<ExecutionHandle> AdoptAsync(StartCommand command, CancellationToken cancellationToken);
 
+    /// <summary>Throws if Docker couldn't pause the container, which is then left as it was, so the caller
+    /// can retry. A workload without a container is reported as Failed.</summary>
     Task PauseAsync(Guid workloadId, CancellationToken ct);
+
+    /// <summary>Like <see cref="PauseAsync"/>, for unpausing.</summary>
     Task ResumeAsync(Guid workloadId, CancellationToken ct);
     Task StopAsync(Guid workloadId, CancellationToken ct);
 

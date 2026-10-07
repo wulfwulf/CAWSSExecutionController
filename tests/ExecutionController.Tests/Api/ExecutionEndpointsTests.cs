@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using Contracts;
 using ExecutionController.Api;
 using ExecutionController.Execution;
+using ExecutionController.Logging;
 using ExecutionController.Tests.Fakes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -34,6 +35,7 @@ public sealed class ExecutionEndpointsTests : IAsyncDisposable
         builder.Services.AddSingleton<IWorkloadExecutor>(_executor);
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<IWorkloadProgressReader>(new FakeWorkloadProgressReader());
+        builder.Services.AddSingleton<ILogRepository>(new FakeLogRepository());
         builder.Services.AddSingleton<ExecutionWindowScheduler>();
 
         _app = builder.Build();
@@ -177,6 +179,35 @@ public sealed class ExecutionEndpointsTests : IAsyncDisposable
         // Assert
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         Assert.Equal([workloadId], _executor.ResumeCalls);
+    }
+
+    /// <summary>The container is left as it was, so the caller can retry.</summary>
+    [Fact]
+    public async Task Pause_DockerFails_Returns503()
+    {
+        // Arrange
+        UseSecret(Secret);
+        _executor.FailingPauseCount = 1;
+
+        // Act
+        var response = await _client.PostAsync($"/api/execution/{Guid.NewGuid()}/pause", content: null);
+
+        // Assert
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Resume_DockerFails_Returns503()
+    {
+        // Arrange
+        UseSecret(Secret);
+        _executor.FailingResumeCount = 1;
+
+        // Act
+        var response = await _client.PostAsync($"/api/execution/{Guid.NewGuid()}/resume", content: null);
+
+        // Assert
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
     }
 
     [Fact]

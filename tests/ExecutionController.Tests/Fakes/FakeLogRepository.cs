@@ -8,8 +8,16 @@ public sealed class FakeLogRepository : ILogRepository
 {
     public ConcurrentQueue<LogEntry> WrittenEntries { get; } = new();
 
+    /// <summary>When set, WriteAsync throws it instead of storing the entry.</summary>
+    public Exception? Failure { get; set; }
+
     public Task WriteAsync(LogEntry entry, CancellationToken ct)
     {
+        if (Failure is not null)
+        {
+            throw Failure;
+        }
+
         WrittenEntries.Enqueue(entry);
         return Task.CompletedTask;
     }

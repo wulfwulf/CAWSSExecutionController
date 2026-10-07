@@ -42,8 +42,7 @@ public static class ExecutionEndpoints
                 return Results.Unauthorized();
             }
 
-            await executor.PauseAsync(workloadId, ct);
-            return Results.Accepted();
+            return await TransitionAsync(() => executor.PauseAsync(workloadId, ct), "Container not paused");
         });
 
         group.MapPost("/{workloadId:guid}/resume", async (Guid workloadId, IWorkloadExecutor executor, HttpRequest request, CancellationToken ct) =>
@@ -53,8 +52,7 @@ public static class ExecutionEndpoints
                 return Results.Unauthorized();
             }
 
-            await executor.ResumeAsync(workloadId, ct);
-            return Results.Accepted();
+            return await TransitionAsync(() => executor.ResumeAsync(workloadId, ct), "Container not resumed");
         });
 
         group.MapPost("/{workloadId:guid}/stop", async (Guid workloadId, IWorkloadExecutor executor, HttpRequest request, CancellationToken ct) =>
@@ -67,6 +65,20 @@ public static class ExecutionEndpoints
             await executor.StopAsync(workloadId, ct);
             return Results.Accepted();
         });
+    }
+
+    /// <summary>503 when Docker failed; the container is left as it was, so the call can be retried.</summary>
+    private static async Task<IResult> TransitionAsync(Func<Task> transition, string failureTitle)
+    {
+        try
+        {
+            await transition();
+            return Results.Accepted();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return Results.Problem(ex.Message, statusCode: StatusCodes.Status503ServiceUnavailable, title: failureTitle);
+        }
     }
 
     // Shared secret header (ADR-0002 #1).
