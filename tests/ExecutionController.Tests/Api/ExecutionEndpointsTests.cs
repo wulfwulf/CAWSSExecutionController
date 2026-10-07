@@ -28,7 +28,7 @@ public sealed class ExecutionEndpointsTests : IAsyncDisposable
     private readonly WebApplication _app;
     private readonly HttpClient _client;
     private readonly FakeWorkloadExecutor _executor = new();
-    private long _freeDiskBytes = long.MaxValue;
+    private Func<long> _readFreeDiskBytes = () => long.MaxValue;
 
     public ExecutionEndpointsTests()
     {
@@ -41,7 +41,7 @@ public sealed class ExecutionEndpointsTests : IAsyncDisposable
         builder.Services.AddSingleton<ILogRepository>(new FakeLogRepository());
         builder.Services.AddSingleton<ExecutionWindowScheduler>();
         builder.Services.AddSingleton(new DiskSpaceGuard(
-            Options.Create(new DiskSpaceGuardOptions()), NullLogger<DiskSpaceGuard>.Instance, _ => _freeDiskBytes));
+            Options.Create(new DiskSpaceGuardOptions { ReadRetryDelayMilliseconds = 0 }), NullLogger<DiskSpaceGuard>.Instance, _ => _readFreeDiskBytes()));
 
         _app = builder.Build();
         _app.MapExecutionEndpoints(Secret);
@@ -129,7 +129,7 @@ public sealed class ExecutionEndpointsTests : IAsyncDisposable
     {
         // Arrange
         UseSecret(Secret);
-        _freeDiskBytes = 1024L * 1024 * 1024;
+        _readFreeDiskBytes = () => 1024L * 1024 * 1024;
 
         // Act
         var response = await _client.PostAsJsonAsync(StartPath, NewStartCommand(Guid.NewGuid()));
@@ -137,6 +137,23 @@ public sealed class ExecutionEndpointsTests : IAsyncDisposable
         // Assert
         Assert.Equal(HttpStatusCode.InsufficientStorage, response.StatusCode);
         Assert.Contains("1.0 GB is free", (await response.Content.ReadFromJsonAsync<ProblemDetailsBody>())!.Detail);
+        Assert.Empty(_executor.StartCalls);
+    }
+
+    /// <summary>No start unless there is known to be space; 503 tells it apart from a full disk.</summary>
+    [Fact]
+    public async Task Start_FreeDiskSpaceUnreadable_Returns503WithoutStarting()
+    {
+        // Arrange
+        UseSecret(Secret);
+        _readFreeDiskBytes = () => throw new DriveNotFoundException("no such path");
+
+        // Act
+        var response = await _client.PostAsJsonAsync(StartPath, NewStartCommand(Guid.NewGuid()));
+
+        // Assert
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Equal("Disk space unknown", (await response.Content.ReadFromJsonAsync<ProblemDetailsBody>())!.Title);
         Assert.Empty(_executor.StartCalls);
     }
 
@@ -162,7 +179,7 @@ public sealed class ExecutionEndpointsTests : IAsyncDisposable
     {
         // Arrange
         UseSecret(Secret);
-        _freeDiskBytes = 1024L * 1024 * 1024;
+        _readFreeDiskBytes = () => 1024L * 1024 * 1024;
         var workloadId = Guid.NewGuid();
 
         // Act

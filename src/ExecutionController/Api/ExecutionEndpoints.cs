@@ -23,9 +23,11 @@ public static class ExecutionEndpoints
                 return Results.Unauthorized();
             }
 
-            if (adoptOnly != true && diskSpaceGuard.RefusalReason() is { } refusal)
+            if (adoptOnly != true && await diskSpaceGuard.CheckAsync(cancellationToken) is { } refusal)
             {
-                return Results.Problem(refusal, statusCode: StatusCodes.Status507InsufficientStorage, title: "Insufficient storage");
+                return refusal.FreeSpaceUnknown
+                    ? Results.Problem(refusal.Detail, statusCode: StatusCodes.Status503ServiceUnavailable, title: "Disk space unknown")
+                    : Results.Problem(refusal.Detail, statusCode: StatusCodes.Status507InsufficientStorage, title: "Insufficient storage");
             }
 
             var handle = adoptOnly == true

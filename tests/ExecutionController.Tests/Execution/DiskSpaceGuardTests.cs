@@ -6,42 +6,46 @@ using Microsoft.Extensions.Options;
 
 namespace ExecutionController.Tests.Execution;
 
-/// <summary>R.2: no new workload once the disk holding the output volumes is nearly full.</summary>
+/// <summary>R.2: no new workload once the disk holding the output volumes is nearly full, or while how
+/// full it is can't be read.</summary>
 public class DiskSpaceGuardTests
 {
     private const long Gigabyte = 1024L * 1024 * 1024;
     private const string VolumesPath = "/var/lib/docker/volumes";
+    private const int ReadAttempts = 3;
 
     [Theory]
     [InlineData(5 * Gigabyte)]
     [InlineData(500 * Gigabyte)]
-    public void RefusalReason_EnoughFreeSpace_ReturnsNull(long availableBytes)
+    public async Task CheckAsync_EnoughFreeSpace_ReturnsNull(long availableBytes)
     {
         // Arrange
         var guard = CreateGuard(_ => availableBytes);
 
         // Act
-        var reason = guard.RefusalReason();
+        var refusal = await guard.CheckAsync(CancellationToken.None);
 
         // Assert
-        Assert.Null(reason);
+        Assert.Null(refusal);
     }
 
     [Fact]
-    public void RefusalReason_BelowTheMinimum_SaysHowMuchIsFreeAndRequired()
+    public async Task CheckAsync_BelowTheMinimum_RefusesSayingHowMuchIsFreeAndRequired()
     {
         // Arrange
         var guard = CreateGuard(_ => 2 * Gigabyte + Gigabyte / 2);
 
         // Act
-        var reason = guard.RefusalReason();
+        var refusal = await guard.CheckAsync(CancellationToken.None);
 
         // Assert
-        Assert.Equal("Only 2.5 GB is free for output volumes; at least 5 GB is required to start a workload.", reason);
+        Assert.Equal(
+            new DiskSpaceRefusal(false, "Only 2.5 GB is free for output volumes; at least 5 GB is required to start a workload."),
+            refusal);
     }
 
     [Fact]
-    public void RefusalReason_Always_ChecksTheConfiguredVolumesPath()
+    public async Task CheckAsync_Always_ChecksTheConfiguredVolumesPath()
     {
         // Arrange
         var checkedPaths = new List<string>();
@@ -52,30 +56,73 @@ public class DiskSpaceGuardTests
         });
 
         // Act
-        guard.RefusalReason();
+        await guard.CheckAsync(CancellationToken.None);
 
         // Assert
         Assert.Equal([VolumesPath], checkedPaths);
     }
 
-    /// <summary>A misconfigured path must not stop every workload; the error is logged instead.</summary>
     [Fact]
-    public void RefusalReason_FreeSpaceUnreadable_AllowsTheStartAndLogsAnError()
+    public async Task CheckAsync_ReadFailsOnce_ReadsAgainAndAllowsTheStart()
+    {
+        // Arrange
+        var guard = CreateGuard(ReadsFailingTimes(1, availableBytes: 100 * Gigabyte));
+
+        // Act
+        var refusal = await guard.CheckAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Null(refusal);
+    }
+
+    /// <summary>The architects want no start unless there is known to be space.</summary>
+    [Fact]
+    public async Task CheckAsync_ReadKeepsFailing_RefusesBecauseTheFreeSpaceIsUnknown()
+    {
+        // Arrange
+        var guard = CreateGuard(ReadsFailingTimes(ReadAttempts, availableBytes: 100 * Gigabyte));
+
+        // Act
+        var refusal = await guard.CheckAsync(CancellationToken.None);
+
+        // Assert
+        Assert.True(refusal!.FreeSpaceUnknown);
+    }
+
+    [Fact]
+    public async Task CheckAsync_ReadKeepsFailing_ReadsTheConfiguredNumberOfTimes()
+    {
+        // Arrange
+        var readCount = 0;
+        var guard = CreateGuard(_ =>
+        {
+            readCount++;
+            throw new IOException("stale mount");
+        });
+
+        // Act
+        await guard.CheckAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(ReadAttempts, readCount);
+    }
+
+    [Fact]
+    public async Task CheckAsync_ReadKeepsFailing_LogsEachFailedAttemptAndTheRefusalAsAnError()
     {
         // Arrange
         var logger = new CapturingLogger<DiskSpaceGuard>();
         var guard = CreateGuard(_ => throw new DriveNotFoundException("no such path"), logger);
 
         // Act
-        var reason = guard.RefusalReason();
+        await guard.CheckAsync(CancellationToken.None);
 
         // Assert
-        Assert.Null(reason);
-        Assert.Equal(LogLevel.Error, Assert.Single(logger.Entries).Level);
+        Assert.Equal([LogLevel.Warning, LogLevel.Warning, LogLevel.Error], logger.Entries.Select(entry => entry.Level));
     }
 
     [Fact]
-    public void RefusalReason_PublicConstructor_ReadsTheRealFileSystem()
+    public async Task CheckAsync_PublicConstructor_ReadsTheRealFileSystem()
     {
         // Arrange
         var guard = new DiskSpaceGuard(
@@ -83,12 +130,21 @@ public class DiskSpaceGuardTests
             NullLogger<DiskSpaceGuard>.Instance);
 
         // Act
-        var reason = guard.RefusalReason();
+        var refusal = await guard.CheckAsync(CancellationToken.None);
 
         // Assert
-        Assert.Null(reason);
+        Assert.Null(refusal);
     }
 
     private static DiskSpaceGuard CreateGuard(Func<string, long> availableBytes, ILogger<DiskSpaceGuard>? logger = null) =>
-        new(Options.Create(new DiskSpaceGuardOptions { VolumesPath = VolumesPath }), logger ?? NullLogger<DiskSpaceGuard>.Instance, availableBytes);
+        new(Options.Create(new DiskSpaceGuardOptions { VolumesPath = VolumesPath, ReadAttempts = ReadAttempts, ReadRetryDelayMilliseconds = 0 }),
+            logger ?? NullLogger<DiskSpaceGuard>.Instance,
+            availableBytes);
+
+    /// <summary>A reader that throws for its first <paramref name="failures"/> calls.</summary>
+    private static Func<string, long> ReadsFailingTimes(int failures, long availableBytes)
+    {
+        var remainingFailures = failures;
+        return _ => remainingFailures-- > 0 ? throw new UnauthorizedAccessException("not yet mounted") : availableBytes;
+    }
 }
