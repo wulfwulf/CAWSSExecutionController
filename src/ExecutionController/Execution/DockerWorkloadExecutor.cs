@@ -17,19 +17,26 @@ namespace ExecutionController.Execution;
 /// lifecycle subset of IDockerClient, and IImageOperations to pull workload images.
 ///
 /// Containers carry the <see cref="WorkloadIdLabel"/> label, so a workload's container is found in Docker
-/// rather than only in memory: a repeated start adopts it instead of creating another one.
+/// rather than only in memory: a repeated start adopts it instead of creating another one, and starts it
+/// again if it was interrupted (<see cref="WasInterrupted"/>) rather than finished.
 /// </summary>
 public sealed class DockerWorkloadExecutor : IWorkloadExecutor
 {
     internal const string WorkloadIdLabel = "workload-id";
     internal const string MissingContainerStatusText =
         "Its container no longer exists, so it can't be resumed; start it again as a new workload";
+    internal const string RestartedStatusText = "Container was interrupted before it finished; started again";
+
+    // 128 + signal number: what Docker reports for a process killed by SIGKILL or SIGTERM.
+    private const long KilledBySigkillExitCode = 137;
+    private const long KilledBySigtermExitCode = 143;
 
     private readonly IContainerOperations _containers;
     private readonly IImageOperations _images;
     private readonly DockerWorkloadExecutorOptions _options;
     private readonly ILogger<DockerWorkloadExecutor> _logger;
     private readonly IExecutionDatabaseProvisioner _executionDatabaseProvisioner;
+    private readonly HostBootTime _hostBootTime;
     private readonly ConcurrentDictionary<Guid, string> _containerIdsByWorkload = new();
 
     // Null unless the system registry's URL and credentials are all configured.
@@ -51,8 +58,9 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         IImageOperations images,
         IOptions<DockerWorkloadExecutorOptions> options,
         IOptions<ExecutionDatabaseProvisionerOptions> executionDatabaseOptions,
+        HostBootTime hostBootTime,
         ILogger<DockerWorkloadExecutor> logger)
-        : this(containers, images, options, logger, new ExecutionDatabaseProvisioner(executionDatabaseOptions, logger))
+        : this(containers, images, options, logger, new ExecutionDatabaseProvisioner(executionDatabaseOptions, logger), hostBootTime)
     {
     }
 
@@ -61,13 +69,15 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         IImageOperations images,
         IOptions<DockerWorkloadExecutorOptions> options,
         ILogger<DockerWorkloadExecutor> logger,
-        IExecutionDatabaseProvisioner executionDatabaseProvisioner)
+        IExecutionDatabaseProvisioner executionDatabaseProvisioner,
+        HostBootTime hostBootTime)
     {
         _containers = containers;
         _images = images;
         _options = options.Value;
         _logger = logger;
         _executionDatabaseProvisioner = executionDatabaseProvisioner;
+        _hostBootTime = hostBootTime;
         _registryAuth = BuildRegistryAuth(_options);
     }
 
@@ -173,8 +183,8 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
 
     /// <summary>
     /// Tracks an existing container and reports its actual state: running and paused containers are
-    /// watched for exit again, an exited one is reported as Completed or Failed by its exit code, and one
-    /// that was created but never started is started.
+    /// watched for exit again, an exited one is started again if it was interrupted and otherwise reported
+    /// as Completed or Failed by its exit code, and one that was created but never started is started.
     /// </summary>
     private async Task<ExecutionHandle> AdoptContainerAsync(Guid workloadId, ContainerInspectResponse container, CancellationToken cancellationToken)
     {
@@ -192,6 +202,12 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
                 Raise(workloadId, StatusCode.Paused, "Existing container adopted; paused");
                 WatchForExit(workloadId, container.ID);
                 break;
+            case "exited" when IsUnreportedInterruption(workloadId, container):
+                _logger.LogWarning(
+                    "Container {ContainerId} of workload {WorkloadId} was interrupted (exit code {ExitCode}, started {StartedAt}); starting it again",
+                    container.ID, workloadId, state.ExitCode, state.StartedAt);
+                await StartExistingContainerAsync(workloadId, container.ID, RestartedStatusText, cancellationToken);
+                break;
             case "exited" or "dead":
                 RaiseTerminalOnce(
                     workloadId,
@@ -200,7 +216,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
                     ParseDockerTimestamp(state.FinishedAt));
                 break;
             case "created":
-                await StartCreatedContainerAsync(workloadId, container.ID, cancellationToken);
+                await StartExistingContainerAsync(workloadId, container.ID, "Container started", cancellationToken);
                 break;
             default:
                 RaiseTerminalOnce(workloadId, StatusCode.Failed, $"Container is in unexpected state '{state?.Status}'");
@@ -210,7 +226,28 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         return new ExecutionHandle(workloadId, container.ID);
     }
 
-    private async Task StartCreatedContainerAsync(Guid workloadId, string containerId, CancellationToken cancellationToken)
+    /// <summary>Whether an exited container was interrupted and this service, since it started, neither
+    /// reported a final status for the workload nor is still handling the exit in its watcher.</summary>
+    private bool IsUnreportedInterruption(Guid workloadId, ContainerInspectResponse container) =>
+        !_terminalStatusReported.ContainsKey(workloadId)
+        && !_watchedContainers.ContainsKey(container.ID)
+        && WasInterrupted(container.State, _hostBootTime.ReadUtc());
+
+    /// <summary>
+    /// Whether an exited container was ended by something other than its own program finishing: killed by
+    /// SIGKILL or SIGTERM (exit code 137 or 143) without running out of memory, e.g. by a host or daemon
+    /// shutdown or <c>docker kill</c>; or last started before the host's current boot, so a shutdown or
+    /// crash came between its start and now. An out-of-memory kill is the workload's own failure.
+    /// </summary>
+
+    internal static bool WasInterrupted(ContainerState state, DateTimeOffset? hostBootTimeUtc) =>
+        !state.OOMKilled
+        && (state.ExitCode is KilledBySigkillExitCode or KilledBySigtermExitCode
+            || ParseDockerTimestamp(state.StartedAt) < hostBootTimeUtc);
+
+    /// <summary>Starts an existing container: one created but never started, or an interrupted one, which
+    /// keeps its output and checkpoints.</summary>
+    private async Task StartExistingContainerAsync(Guid workloadId, string containerId, string statusText, CancellationToken cancellationToken)
     {
         try
         {
@@ -219,7 +256,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
                 throw new InvalidOperationException($"Docker refused to start container {containerId}");
             }
 
-            Raise(workloadId, StatusCode.Running, "Container started");
+            Raise(workloadId, StatusCode.Running, statusText);
             WatchForExit(workloadId, containerId);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -342,13 +379,20 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
 
     /// <summary>
     /// Reports Completed/Failed when the container exits on its own. Runs for the container's lifetime,
-    /// independent of StartAsync's cancellation token, and never throws (R.2).
+    /// independent of StartAsync's cancellation token, and never throws (R.2). A container killed by
+    /// SIGKILL/SIGTERM is reported only after KilledExitReportDelaySeconds: a host or daemon shutdown stops
+    /// this service too, so its exit is then never reported, and adoption starts the workload again.
     /// </summary>
     private async Task WatchForExitAsync(Guid workloadId, string containerId)
     {
         try
         {
             var result = await _containers.WaitContainerAsync(containerId, CancellationToken.None);
+            if (result.StatusCode is KilledBySigkillExitCode or KilledBySigtermExitCode)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(_options.KilledExitReportDelaySeconds));
+            }
+
             if (result.StatusCode == 0)
             {
                 RaiseTerminalOnce(workloadId, StatusCode.Completed, "Container exited on its own");
@@ -362,6 +406,11 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         {
             // A failed wait call says nothing about the workload's outcome, so it is only logged.
             _logger.LogWarning(ex, "Could not watch container {ContainerId} for workload {WorkloadId} to exit", containerId, workloadId);
+        }
+        finally
+        {
+            // Lets an adoption watch the container again once it is started again.
+            _watchedContainers.TryRemove(containerId, out _);
         }
     }
 
