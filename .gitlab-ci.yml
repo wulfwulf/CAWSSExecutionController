@@ -84,6 +84,10 @@ coverage:
 
 package:
   stage: package
+  # Runs on the self-hosted runner on the production server: Docker-in-Docker needs privileged
+  # mode, which gitlab.au.dk's shared runners refuse (backend-api deployment.md "Self-hosted runner").
+  tags:
+    - thinkbook-docker
   image: docker:24.0.5-cli
   services:
     - docker:24.0.5-dind
