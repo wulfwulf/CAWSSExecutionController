@@ -480,6 +480,90 @@ public class DockerWorkloadExecutorTests
         Assert.Equal(workloadId.ToString(), created!.Labels[WorkloadIdLabel]);
     }
 
+    [Fact]
+    public async Task StartAsync_NewWorkload_NamesTheContainerAfterTheWorkload()
+    {
+        // Arrange
+        CreateContainerParameters? created = null;
+        var containers = new FakeContainerOperations
+        {
+            OnCreate = parameters =>
+            {
+                created = parameters;
+                return new CreateContainerResponse { ID = ContainerId };
+            },
+        };
+        var executor = CreateExecutor(containers);
+        var workloadId = Guid.NewGuid();
+
+        // Act
+        await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(DockerWorkloadExecutor.ContainerName(workloadId), created!.Name);
+    }
+
+    /// <summary>A concurrent start created the container after this start's lookup; that start starts it.</summary>
+    [Fact]
+    public async Task StartAsync_ContainerCreatedConcurrently_ReturnsItWithoutStartingIt()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var startedIds = new List<string>();
+        var containers = ContainersRecordingStarts(startedIds);
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = CreatedState }, name: DockerWorkloadExecutor.ContainerName(workloadId));
+        HideContainersFromTheFirstLookup(containers);
+        var executor = CreateExecutor(containers);
+        var events = RecordEvents(executor);
+
+        // Act
+        var handle = await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(ContainerId, handle.ContainerId);
+        Assert.Empty(startedIds);
+        Assert.Empty(events);
+    }
+
+    /// <summary>A concurrent start already started the container this start tried to create.</summary>
+    [Fact]
+    public async Task StartAsync_ContainerStartedConcurrently_ReportsItRunning()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var containers = new FakeContainerOperations();
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = RunningState }, name: DockerWorkloadExecutor.ContainerName(workloadId));
+        HideContainersFromTheFirstLookup(containers);
+        var executor = CreateExecutor(containers);
+        var events = RecordEvents(executor);
+
+        // Act
+        var handle = await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(ContainerId, handle.ContainerId);
+        Assert.Equal(StatusCode.Running, Assert.Single(events).StatusCode);
+    }
+
+    [Fact]
+    public async Task StartAsync_NameTakenByUnlabelledContainer_ReportsFailed()
+    {
+        // Arrange
+        const string unlabelledContainerId = "container-by-hand";
+        var workloadId = Guid.NewGuid();
+        var containers = new FakeContainerOperations();
+        containers.AddUnlabelled(unlabelledContainerId, DockerWorkloadExecutor.ContainerName(workloadId));
+        var executor = CreateExecutor(containers);
+        var events = RecordEvents(executor);
+
+        // Act
+        var handle = await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(string.Empty, handle.ContainerId);
+        Assert.Equal(StatusCode.Failed, Assert.Single(events).StatusCode);
+    }
+
     /// <summary>A retried start, e.g. after its answer was lost, must not start a second container.</summary>
     [Fact]
     public async Task StartAsync_CalledTwice_CreatesOneContainerAndReturnsItTwice()
@@ -1293,6 +1377,14 @@ public class DockerWorkloadExecutorTests
     {
         OnCreate = _ => throw new DockerImageNotFoundException(HttpStatusCode.NotFound, NoSuchImage),
     };
+
+    /// <summary>Makes the first lookup find nothing, as if the container was created right after it.</summary>
+    private static void HideContainersFromTheFirstLookup(FakeContainerOperations containers) =>
+        containers.OnList = _ =>
+        {
+            containers.OnList = null;
+            return [];
+        };
 
     private static List<StatusChangedEvent> RecordEvents(DockerWorkloadExecutor executor)
     {

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Net;
 using System.Text.RegularExpressions;
 using Contracts;
 using Docker.DotNet;
@@ -19,17 +20,21 @@ namespace ExecutionController.Execution;
 ///
 /// Containers carry the <see cref="WorkloadIdLabel"/> label, so a workload's container is found in Docker
 /// rather than only in memory: a repeated start adopts it instead of creating another one, and starts it
-/// again if it was interrupted (<see cref="WasInterrupted"/>) rather than finished.
+/// again if it was interrupted (<see cref="WasInterrupted"/>) rather than finished. Each container is also
+/// named after its workload (<see cref="ContainerName"/>), so Docker rejects a second one when two starts
+/// race, and the later start adopts the container the earlier one created.
 /// </summary>
 public sealed class DockerWorkloadExecutor : IWorkloadExecutor
 {
     internal const string WorkloadIdLabel = "workload-id";
+    internal const string ContainerNamePrefix = "cawss-workload-";
     internal const string MissingContainerStatusText =
         "Its container no longer exists, so it can't be resumed; start it again as a new workload";
     internal const string RestartedStatusText = "Container was interrupted before it finished; started again";
 
     private const string RunningDockerState = "running";
     private const string PausedDockerState = "paused";
+    private const string CreatedDockerState = "created";
 
     // 128 + signal number: what Docker reports for a process killed by SIGKILL or SIGTERM.
     private const long KilledBySigkillExitCode = 137;
@@ -48,9 +53,6 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
 
     // Ensures a terminal status is reported exactly once, whether from StopAsync or the exit watcher.
     private readonly ConcurrentDictionary<Guid, byte> _terminalStatusReported = new();
-
-    // Serializes starts per workload, so two concurrent starts can't both create a container.
-    private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _startLocks = new();
 
     // Containers with a running exit watcher, so adopting one again doesn't add a second watcher.
     private readonly ConcurrentDictionary<string, byte> _watchedContainers = new();
@@ -93,30 +95,23 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
 
     private async Task<ExecutionHandle> StartOrAdoptAsync(StartCommand command, bool createIfMissing, CancellationToken cancellationToken)
     {
-        var startLock = _startLocks.GetOrAdd(command.WorkloadId, _ => new SemaphoreSlim(1, 1));
-        await startLock.WaitAsync(cancellationToken);
-        try
+        var existing = await FindContainerAsync(command.WorkloadId, cancellationToken);
+        if (existing is not null)
         {
-            var existing = await FindContainerAsync(command.WorkloadId, cancellationToken);
-            if (existing is not null)
-            {
-                return await AdoptContainerAsync(command.WorkloadId, existing, cancellationToken);
-            }
-
-            if (!createIfMissing)
-            {
-                _logger.LogWarning("No container to adopt for workload {WorkloadId}", command.WorkloadId);
-                RaiseTerminalOnce(command.WorkloadId, StatusCode.Failed, MissingContainerStatusText);
-                return new ExecutionHandle(command.WorkloadId, string.Empty);
-            }
-
-            return await CreateAndStartAsync(command, cancellationToken);
+            return await AdoptContainerAsync(command.WorkloadId, existing, cancellationToken);
         }
-        finally
+
+        if (!createIfMissing)
         {
-            startLock.Release();
+            _logger.LogWarning("No container to adopt for workload {WorkloadId}", command.WorkloadId);
+            RaiseTerminalOnce(command.WorkloadId, StatusCode.Failed, MissingContainerStatusText);
+            return new ExecutionHandle(command.WorkloadId, string.Empty);
         }
+
+        return await CreateAndStartAsync(command, cancellationToken);
     }
+
+    internal static string ContainerName(Guid workloadId) => $"{ContainerNamePrefix}{workloadId}";
 
     private async Task<ExecutionHandle> CreateAndStartAsync(StartCommand command, CancellationToken cancellationToken)
     {
@@ -130,6 +125,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
             {
                 response = await _containers.CreateContainerAsync(new CreateContainerParameters
                 {
+                    Name = ContainerName(command.WorkloadId),
                     Image = command.DockerImage,
                     Labels = new Dictionary<string, string> { [WorkloadIdLabel] = command.WorkloadId.ToString() },
                     Env = BuildEnv(executionDatabase),
@@ -147,6 +143,10 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
             {
                 // "No such image" alone hides why: report the pull's own error instead.
                 throw new InvalidOperationException($"Image {command.DockerImage} could not be pulled: {pullError}");
+            }
+            catch (DockerApiException exception) when (exception.StatusCode == HttpStatusCode.Conflict)
+            {
+                return await AdoptConcurrentlyCreatedAsync(command.WorkloadId, cancellationToken);
             }
 
             _containerIdsByWorkload[command.WorkloadId] = response.ID;
@@ -167,6 +167,25 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
             Raise(command.WorkloadId, StatusCode.Failed, $"Start failed: {exception.Message}");
             return new ExecutionHandle(command.WorkloadId, string.Empty);
         }
+    }
+
+    /// <summary>
+    /// Adopts the container a concurrent start created between this start's lookup and its create. One that
+    /// is still only created is left to that start, which starts it and reports it as running.
+    /// </summary>
+    private async Task<ExecutionHandle> AdoptConcurrentlyCreatedAsync(Guid workloadId, CancellationToken cancellationToken)
+    {
+        var container = await FindContainerAsync(workloadId, cancellationToken)
+            ?? throw new InvalidOperationException($"Container name {ContainerName(workloadId)} is taken by a container without the workload's label");
+
+        _logger.LogInformation("Workload {WorkloadId}'s container was created by a concurrent start; adopting it", workloadId);
+        if (container.State?.Status != CreatedDockerState)
+        {
+            return await AdoptContainerAsync(workloadId, container, cancellationToken);
+        }
+
+        _containerIdsByWorkload[workloadId] = container.ID;
+        return new ExecutionHandle(workloadId, container.ID);
     }
 
     /// <summary>The workload's newest container, found by its label, or null if it has none.</summary>

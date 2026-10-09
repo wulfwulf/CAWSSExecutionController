@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net;
 using Docker.DotNet;
 using Docker.DotNet.Models;
 using ExecutionController.Execution;
@@ -8,7 +9,7 @@ namespace ExecutionController.Tests.Fakes;
 /// <summary>
 /// Fake covering the IContainerOperations members DockerWorkloadExecutor calls; the rest throw
 /// NotSupportedException. Remembers the containers it created and their state, so they can be listed by
-/// label and inspected like Docker's own.
+/// label and inspected like Docker's own, and rejects a second container with the same name like Docker.
 /// </summary>
 public sealed class FakeContainerOperations : IContainerOperations
 {
@@ -31,25 +32,35 @@ public sealed class FakeContainerOperations : IContainerOperations
 
     public int CreateCount { get; private set; }
 
-    public sealed class FakeContainer(string id, IDictionary<string, string> labels, ContainerState state, DateTime created)
+    public sealed class FakeContainer(string id, IDictionary<string, string> labels, ContainerState state, DateTime created, string? name = null)
     {
         public string Id { get; } = id;
+        public string? Name { get; } = name;
         public IDictionary<string, string> Labels { get; } = labels;
         public ContainerState State { get; set; } = state;
         public DateTime Created { get; } = created;
     }
 
     /// <summary>Adds a container that already exists in Docker, e.g. from before a restart.</summary>
-    public void AddExisting(string id, Guid workloadId, ContainerState state, DateTime? created = null) =>
+    public void AddExisting(string id, Guid workloadId, ContainerState state, DateTime? created = null, string? name = null) =>
         Containers[id] = new FakeContainer(
-            id, new Dictionary<string, string> { [DockerWorkloadExecutor.WorkloadIdLabel] = workloadId.ToString() }, state, created ?? DateTime.UtcNow);
+            id, new Dictionary<string, string> { [DockerWorkloadExecutor.WorkloadIdLabel] = workloadId.ToString() }, state, created ?? DateTime.UtcNow, name);
+
+    /// <summary>Adds a container without the workload label that holds a name, e.g. one created by hand.</summary>
+    public void AddUnlabelled(string id, string name) =>
+        Containers[id] = new FakeContainer(id, new Dictionary<string, string>(), new ContainerState { Status = "exited" }, DateTime.UtcNow, name);
 
     public Task<CreateContainerResponse> CreateContainerAsync(CreateContainerParameters parameters, CancellationToken cancellationToken = default)
     {
+        if (parameters.Name is not null && Containers.Values.Any(container => container.Name == parameters.Name))
+        {
+            throw new DockerApiException(HttpStatusCode.Conflict, $"Conflict. The container name \"/{parameters.Name}\" is already in use");
+        }
+
         var response = OnCreate(parameters);
         CreateCount++;
         Containers[response.ID] = new FakeContainer(
-            response.ID, parameters.Labels ?? new Dictionary<string, string>(), new ContainerState { Status = "created" }, DateTime.UtcNow);
+            response.ID, parameters.Labels ?? new Dictionary<string, string>(), new ContainerState { Status = "created" }, DateTime.UtcNow, parameters.Name);
         return Task.FromResult(response);
     }
 
