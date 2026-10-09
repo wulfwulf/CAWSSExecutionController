@@ -82,6 +82,6 @@ public static class ExecutionEndpoints
     }
 
     // Shared secret header (ADR-0002 #1).
-    private static bool IsAuthorized(HttpRequest request, string expectedSecret) =>
+    internal static bool IsAuthorized(HttpRequest request, string expectedSecret) =>
         request.Headers.TryGetValue(SharedSecretHeaderName, out var provided) && provided == expectedSecret;
 }

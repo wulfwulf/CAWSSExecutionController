@@ -26,7 +26,7 @@ public class DockerWorkloadExecutorTests
     private const string DeadState = "dead";
     private const string RestartingState = "restarting";
     private const string DaemonUnreachable = "daemon unreachable";
-    private const string WorkloadIdLabel = DockerWorkloadExecutor.WorkloadIdLabel;
+    private const string WorkloadIdLabel = WorkloadContainerLookup.WorkloadIdLabel;
     private const string MissingContainerStatusText = DockerWorkloadExecutor.MissingContainerStatusText;
     private const string RestartedStatusText = DockerWorkloadExecutor.RestartedStatusText;
     private const long KilledBySigkillExitCode = 137;
@@ -439,6 +439,7 @@ public class DockerWorkloadExecutorTests
         var executor = new DockerWorkloadExecutor(
             new FakeContainerOperations(),
             new FakeImageOperations(),
+            new FakeVolumeOperations(),
             Options.Create(new DockerWorkloadExecutorOptions()),
             Options.Create(new ExecutionDatabaseProvisionerOptions
             {
@@ -455,6 +456,57 @@ public class DockerWorkloadExecutorTests
         // Assert
         Assert.Contains(events, statusChangedEvent => statusChangedEvent.StatusCode == StatusCode.Failed);
         Assert.Equal(string.Empty, handle.ContainerId);
+    }
+
+    /// <summary>US 4.7: the output volume is named after the workload and labelled with its id.</summary>
+    [Fact]
+    public async Task StartAsync_Workload_CreatesItsLabelledOutputVolume()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var volumes = new FakeVolumeOperations();
+        var executor = CreateExecutor(new FakeContainerOperations(), volumes: volumes);
+
+        // Act
+        await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        var created = Assert.Single(volumes.Creates);
+        Assert.Equal($"cawss-output-{workloadId}", created.Name);
+        Assert.Equal(workloadId.ToString(), created.Labels[WorkloadContainerLookup.WorkloadIdLabel]);
+    }
+
+    /// <summary>US 4.7: the volume is mounted where the workload's program already writes its output.</summary>
+    [Fact]
+    public async Task StartAsync_OutputPathGiven_MountsTheOutputVolumeThere()
+    {
+        // Arrange
+        const string outputPath = "/results";
+        const string volumeMountType = "volume";
+        var workloadId = Guid.NewGuid();
+        CreateContainerParameters? created = null;
+        var executor = CreateExecutor(RecordingCreate(parameters => created = parameters));
+
+        // Act
+        await executor.StartAsync(NewStartCommand(workloadId, outputPath: outputPath), CancellationToken.None);
+
+        // Assert
+        var mount = Assert.Single(created!.HostConfig.Mounts);
+        Assert.Equal((volumeMountType, WorkloadOutputVolume.NameFor(workloadId), outputPath), (mount.Type, mount.Source, mount.Target));
+    }
+
+    [Fact]
+    public async Task StartAsync_NoOutputPath_MountsTheOutputVolumeAtTheDefaultPath()
+    {
+        // Arrange
+        CreateContainerParameters? created = null;
+        var executor = CreateExecutor(RecordingCreate(parameters => created = parameters));
+
+        // Act
+        await executor.StartAsync(NewStartCommand(Guid.NewGuid()), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(OutputVolume.DefaultPath, Assert.Single(created!.HostConfig.Mounts).Target);
     }
 
     [Fact]
@@ -602,22 +654,22 @@ public class DockerWorkloadExecutorTests
         Assert.Empty(provisioner.ProvisionedWorkloadIds);
     }
 
+    /// <summary>US 4.7: an adopted container already has the output volume it was created with.</summary>
     [Fact]
-    public async Task StartAsync_SeveralContainersForTheWorkload_AdoptsTheNewest()
+    public async Task StartAsync_ContainerFromBeforeARestart_CreatesNoOutputVolume()
     {
         // Arrange
-        const string newestContainerId = "container-newest";
         var workloadId = Guid.NewGuid();
         var containers = new FakeContainerOperations();
-        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = ExitedState }, DateTime.UtcNow.AddHours(-1));
-        containers.AddExisting(newestContainerId, workloadId, new ContainerState { Status = RunningState }, DateTime.UtcNow);
-        var executor = CreateExecutor(containers);
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = RunningState });
+        var volumes = new FakeVolumeOperations();
+        var executor = CreateExecutor(containers, volumes: volumes);
 
         // Act
-        var handle = await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
+        await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
 
         // Assert
-        Assert.Equal(newestContainerId, handle.ContainerId);
+        Assert.Empty(volumes.Creates);
     }
 
     /// <summary>The container was created, but the controller stopped before starting it.</summary>
@@ -1334,9 +1386,10 @@ public class DockerWorkloadExecutorTests
         FakeContainerOperations containers, FakeExecutionDatabaseProvisioner? provisioner = null,
         string? workloadNetwork = null, int stopGraceSeconds = 10, FakeImageOperations? images = null,
         string? registryUrl = null, string? registryUsername = null, string? registryPassword = null,
-        int killedExitReportDelaySeconds = 0) =>
+        FakeVolumeOperations? volumes = null, int killedExitReportDelaySeconds = 0) =>
         new(containers,
             images ?? new FakeImageOperations(),
+            volumes ?? new FakeVolumeOperations(),
             Options.Create(new DockerWorkloadExecutorOptions
             {
                 WorkloadNetwork = workloadNetwork,
@@ -1393,10 +1446,21 @@ public class DockerWorkloadExecutorTests
         return events;
     }
 
-    private static StartCommand NewStartCommand(Guid workloadId, string dockerImage = "example/workload:latest") => new(
+    private static StartCommand NewStartCommand(
+        Guid workloadId, string dockerImage = "example/workload:latest", string? outputPath = null) => new(
         workloadId,
         DockerImage: dockerImage,
         VCpu: 1,
         RamMb: 512,
-        ExecutionWindows: [new ExecutionWindow(DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddHours(1))]);
+        ExecutionWindows: [new ExecutionWindow(DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddHours(1))],
+        OutputPath: outputPath);
+
+    private static FakeContainerOperations RecordingCreate(Action<CreateContainerParameters> onCreate) => new()
+    {
+        OnCreate = parameters =>
+        {
+            onCreate(parameters);
+            return new CreateContainerResponse { ID = ContainerId };
+        },
+    };
 }

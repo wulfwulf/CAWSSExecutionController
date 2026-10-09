@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Text;
 using Docker.DotNet;
 using Docker.DotNet.Models;
 using ExecutionController.Execution;
@@ -27,6 +28,9 @@ public sealed class FakeContainerOperations : IContainerOperations
     /// <summary>Unset by default, so ListContainersAsync returns the containers this fake knows.</summary>
     public Func<ContainersListParameters, IList<ContainerListResponse>>? OnList { get; set; }
 
+    /// <summary>Raw stdout of each container, as GetContainerLogsAsync returns it.</summary>
+    public Dictionary<string, string> Logs { get; } = [];
+
     /// <summary>Every container this fake knows, by id: created ones and ones added with AddExisting.</summary>
     public ConcurrentDictionary<string, FakeContainer> Containers { get; } = new();
 
@@ -44,7 +48,7 @@ public sealed class FakeContainerOperations : IContainerOperations
     /// <summary>Adds a container that already exists in Docker, e.g. from before a restart.</summary>
     public void AddExisting(string id, Guid workloadId, ContainerState state, DateTime? created = null, string? name = null) =>
         Containers[id] = new FakeContainer(
-            id, new Dictionary<string, string> { [DockerWorkloadExecutor.WorkloadIdLabel] = workloadId.ToString() }, state, created ?? DateTime.UtcNow, name);
+            id, new Dictionary<string, string> { [WorkloadContainerLookup.WorkloadIdLabel] = workloadId.ToString() }, state, created ?? DateTime.UtcNow, name);
 
     /// <summary>Adds a container without the workload label that holds a name, e.g. one created by hand.</summary>
     public void AddUnlabelled(string id, string name) =>
@@ -92,7 +96,7 @@ public sealed class FakeContainerOperations : IContainerOperations
         return Task.CompletedTask;
     }
 
-    /// <summary>Supports only the label filter DockerWorkloadExecutor uses.</summary>
+    /// <summary>Supports only the workload-id label filter.</summary>
     public Task<IList<ContainerListResponse>> ListContainersAsync(ContainersListParameters parameters, CancellationToken cancellationToken = default)
     {
         if (OnList is not null)
@@ -140,7 +144,7 @@ public sealed class FakeContainerOperations : IContainerOperations
         throw new NotSupportedException();
 
     public Task<MultiplexedStream> GetContainerLogsAsync(string id, bool tty, ContainerLogsParameters parameters, CancellationToken cancellationToken = default) =>
-        throw new NotSupportedException();
+        Task.FromResult(new MultiplexedStream(new MemoryStream(Encoding.UTF8.GetBytes(Logs[id])), multiplexed: false));
 
     public Task<IList<ContainerFileSystemChangeResponse>> InspectChangesAsync(string id, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
