@@ -9,7 +9,7 @@ namespace ExecutionController.Execution;
 public interface IWorkloadExecutor
 {
     /// <summary>Idempotent per workload: adopts the workload's existing container, if any, instead of
-    /// creating another one.</summary>
+    /// creating another one, and reports the final status of a workload whose container was cleaned up.</summary>
     Task<ExecutionHandle> StartAsync(StartCommand command, CancellationToken cancellationToken);
 
     /// <summary>Adopts the workload's existing container and reports its actual state. Never creates one: a

@@ -10,6 +10,6 @@ public interface IWorkloadOutputStore
     /// <returns>A writer of the output volume's files as a zip, or null if the workload has no output volume.</returns>
     Task<ContentWriter?> FindOutputAsync(Guid workloadId, CancellationToken cancellationToken);
 
-    /// <returns>A writer of the container's stdout and stderr, or null if the workload has no container.</returns>
+    /// <returns>A writer of the container's stdout and stderr, saved or live, or null if there are none.</returns>
     Task<ContentWriter?> FindLogsAsync(Guid workloadId, CancellationToken cancellationToken);
 }

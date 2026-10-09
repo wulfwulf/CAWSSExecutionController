@@ -2,6 +2,7 @@ using System.Net.WebSockets;
 using System.Text.Json;
 using System.Threading.Channels;
 using Contracts;
+using ExecutionController.Execution;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -9,8 +10,8 @@ namespace ExecutionController.Transport;
 
 /// <summary>
 /// Send-only relay from the StatusChangedEvent outbox to Backend API's WebSocket hub, one instance per
-/// connection. An event is only removed from the outbox after it was sent, and a receive loop detects a
-/// dropped connection immediately.
+/// connection. An event is only removed from the outbox, and reported to <see cref="StatusDelivery"/>, after
+/// it was sent, and a receive loop detects a dropped connection immediately.
 /// </summary>
 public sealed class WebSocketTransportAdapter : IAsyncDisposable
 {
@@ -18,16 +19,19 @@ public sealed class WebSocketTransportAdapter : IAsyncDisposable
     private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(5);
 
     private readonly ChannelReader<StatusChangedEvent> _outbox;
+    private readonly StatusDelivery _statusDelivery;
     private readonly WebSocketTransportOptions _options;
     private readonly ILogger<WebSocketTransportAdapter> _logger;
     private readonly ClientWebSocket _socket = new();
 
     public WebSocketTransportAdapter(
         ChannelReader<StatusChangedEvent> outbox,
+        StatusDelivery statusDelivery,
         IOptions<WebSocketTransportOptions> options,
         ILogger<WebSocketTransportAdapter> logger)
     {
         _outbox = outbox;
+        _statusDelivery = statusDelivery;
         _options = options.Value;
         _logger = logger;
     }
@@ -111,6 +115,7 @@ public sealed class WebSocketTransportAdapter : IAsyncDisposable
             }
 
             _outbox.TryRead(out _);
+            _statusDelivery.Report(statusChangedEvent);
         }
     }
 
