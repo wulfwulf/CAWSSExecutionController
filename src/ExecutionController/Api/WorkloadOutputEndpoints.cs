@@ -13,19 +13,19 @@ public static class WorkloadOutputEndpoints
     {
         var group = app.MapGroup("/api/execution/{workloadId:guid}");
 
-        group.MapGet("/output", (Guid workloadId, IWorkloadOutputStore store, HttpRequest request, CancellationToken ct) =>
+        group.MapGet("/output", (Guid workloadId, IWorkloadOutputStore store, HttpRequest request, CancellationToken cancellationToken) =>
         {
             // ZipArchive flushes each entry synchronously, which Kestrel rejects unless allowed.
             request.HttpContext.Features.GetRequiredFeature<IHttpBodyControlFeature>().AllowSynchronousIO = true;
-            return ServeAsync(request, sharedSecret, () => store.FindOutputAsync(workloadId, ct), "application/zip", ct);
+            return ServeAsync(request, sharedSecret, () => store.FindOutputAsync(workloadId, cancellationToken), "application/zip", cancellationToken);
         });
 
-        group.MapGet("/logs", (Guid workloadId, IWorkloadOutputStore store, HttpRequest request, CancellationToken ct) =>
-            ServeAsync(request, sharedSecret, () => store.FindLogsAsync(workloadId, ct), "text/plain; charset=utf-8", ct));
+        group.MapGet("/logs", (Guid workloadId, IWorkloadOutputStore store, HttpRequest request, CancellationToken cancellationToken) =>
+            ServeAsync(request, sharedSecret, () => store.FindLogsAsync(workloadId, cancellationToken), "text/plain; charset=utf-8", cancellationToken));
     }
 
     private static async Task<IResult> ServeAsync(
-        HttpRequest request, string sharedSecret, Func<Task<ContentWriter?>> find, string contentType, CancellationToken ct)
+        HttpRequest request, string sharedSecret, Func<Task<ContentWriter?>> find, string contentType, CancellationToken cancellationToken)
     {
         if (!ExecutionEndpoints.IsAuthorized(request, sharedSecret))
         {
@@ -33,6 +33,6 @@ public static class WorkloadOutputEndpoints
         }
 
         var writer = await find();
-        return writer is null ? Results.NotFound() : Results.Stream(destination => writer(destination, ct), contentType);
+        return writer is null ? Results.NotFound() : Results.Stream(destination => writer(destination, cancellationToken), contentType);
     }
 }

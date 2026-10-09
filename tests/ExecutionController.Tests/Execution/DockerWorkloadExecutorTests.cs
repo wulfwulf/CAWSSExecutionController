@@ -482,6 +482,7 @@ public class DockerWorkloadExecutorTests
     {
         // Arrange
         const string outputPath = "/results";
+        const string volumeMountType = "volume";
         var workloadId = Guid.NewGuid();
         CreateContainerParameters? created = null;
         var executor = CreateExecutor(RecordingCreate(parameters => created = parameters));
@@ -491,7 +492,7 @@ public class DockerWorkloadExecutorTests
 
         // Assert
         var mount = Assert.Single(created!.HostConfig.Mounts);
-        Assert.Equal(("volume", WorkloadOutputVolume.NameFor(workloadId), outputPath), (mount.Type, mount.Source, mount.Target));
+        Assert.Equal((volumeMountType, WorkloadOutputVolume.NameFor(workloadId), outputPath), (mount.Type, mount.Source, mount.Target));
     }
 
     [Fact]

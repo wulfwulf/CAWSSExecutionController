@@ -13,6 +13,9 @@ public sealed class DockerWorkloadOutputStoreTests : IDisposable
 {
     private const string ResultFile = "result.txt";
     private const string ResultContent = "42";
+    private const string CheckpointDirectory = "checkpoint";
+    private const string CheckpointFile = "step.json";
+    private const string CheckpointContent = "{}";
 
     private readonly string _root = Directory.CreateTempSubdirectory("output-store-tests").FullName;
     private readonly FakeVolumeOperations _volumes = new();
@@ -41,25 +44,26 @@ public sealed class DockerWorkloadOutputStoreTests : IDisposable
         var store = CreateStore();
 
         // Act
-        var find = () => store.FindOutputAsync(Guid.NewGuid(), CancellationToken.None);
+        var exception = await Record.ExceptionAsync(() => store.FindOutputAsync(Guid.NewGuid(), CancellationToken.None));
 
         // Assert
-        await Assert.ThrowsAsync<DockerApiException>(find);
+        Assert.IsType<DockerApiException>(exception);
     }
 
     [Fact]
     public async Task FindOutputAsync_MountpointNotMounted_ThrowsSayingWhatToMount()
     {
         // Arrange
+        const string whatToMount = "Docker volume directory";
         var workloadId = AddVolume(Path.Combine(_root, "not-mounted"));
         var store = CreateStore();
 
         // Act
-        var find = () => store.FindOutputAsync(workloadId, CancellationToken.None);
+        var exception = await Record.ExceptionAsync(() => store.FindOutputAsync(workloadId, CancellationToken.None));
 
         // Assert
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(find);
-        Assert.Contains("Docker volume directory", exception.Message);
+        Assert.IsType<InvalidOperationException>(exception);
+        Assert.Contains(whatToMount, exception.Message);
     }
 
     [Fact]
@@ -68,7 +72,7 @@ public sealed class DockerWorkloadOutputStoreTests : IDisposable
         // Arrange
         var mountpoint = CreateDirectory("volume");
         await File.WriteAllTextAsync(Path.Combine(mountpoint, ResultFile), ResultContent);
-        await File.WriteAllTextAsync(Path.Combine(CreateDirectory("volume/checkpoint"), "step.json"), "{}");
+        await File.WriteAllTextAsync(Path.Combine(CreateDirectory(Path.Combine("volume", CheckpointDirectory)), CheckpointFile), CheckpointContent);
         var workloadId = AddVolume(mountpoint);
         var store = CreateStore();
 
@@ -76,7 +80,7 @@ public sealed class DockerWorkloadOutputStoreTests : IDisposable
         var entries = await ZipEntriesAsync((await store.FindOutputAsync(workloadId, CancellationToken.None))!);
 
         // Assert
-        Assert.Equal(new Dictionary<string, string> { [ResultFile] = ResultContent, ["checkpoint/step.json"] = "{}" }, entries);
+        Assert.Equal(new Dictionary<string, string> { [ResultFile] = ResultContent, [$"{CheckpointDirectory}/{CheckpointFile}"] = CheckpointContent }, entries);
     }
 
     /// <summary>SE.1: a workload can't link its way into another workload's volume or the host.</summary>
@@ -84,11 +88,12 @@ public sealed class DockerWorkloadOutputStoreTests : IDisposable
     public async Task FindOutputAsync_VolumeWithSymlinks_LeavesThemOut()
     {
         // Arrange
+        const string outsideFile = "secret.txt";
         var outside = CreateDirectory("outside");
-        await File.WriteAllTextAsync(Path.Combine(outside, "secret.txt"), "secret");
+        await File.WriteAllTextAsync(Path.Combine(outside, outsideFile), "secret");
         var mountpoint = CreateDirectory("volume");
         await File.WriteAllTextAsync(Path.Combine(mountpoint, ResultFile), ResultContent);
-        File.CreateSymbolicLink(Path.Combine(mountpoint, "linked-file.txt"), Path.Combine(outside, "secret.txt"));
+        File.CreateSymbolicLink(Path.Combine(mountpoint, "linked-file.txt"), Path.Combine(outside, outsideFile));
         Directory.CreateSymbolicLink(Path.Combine(mountpoint, "linked-directory"), outside);
         var workloadId = AddVolume(mountpoint);
         var store = CreateStore();
@@ -137,8 +142,9 @@ public sealed class DockerWorkloadOutputStoreTests : IDisposable
     {
         // Arrange
         const string logs = "step 1/2 complete\nstep 2/2 complete\n";
+        const string containerId = "container";
         var workloadId = Guid.NewGuid();
-        AddContainer(workloadId, "container", DateTime.UtcNow, logs);
+        AddContainer(workloadId, containerId, DateTime.UtcNow, logs);
         var store = CreateStore();
         var destination = new NonSeekableStream();
 

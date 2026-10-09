@@ -18,6 +18,8 @@ public sealed class WorkloadOutputEndpointsTests : IAsyncDisposable
     private const string SecretHeaderName = "X-Execution-Controller-Secret";
     private const string Secret = "test-shared-secret";
     private const string Content = "content";
+    private const string ZipMediaType = "application/zip";
+    private const string TextMediaType = "text/plain";
 
     private readonly WebApplication _app;
     private readonly HttpClient _client;
@@ -90,7 +92,7 @@ public sealed class WorkloadOutputEndpointsTests : IAsyncDisposable
 
         // Assert
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal("application/zip", response.Content.Headers.ContentType!.MediaType);
+        Assert.Equal(ZipMediaType, response.Content.Headers.ContentType!.MediaType);
         Assert.Equal(Content, await response.Content.ReadAsStringAsync());
     }
 
@@ -107,7 +109,7 @@ public sealed class WorkloadOutputEndpointsTests : IAsyncDisposable
 
         // Assert
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal("text/plain", response.Content.Headers.ContentType!.MediaType);
+        Assert.Equal(TextMediaType, response.Content.Headers.ContentType!.MediaType);
         Assert.Equal(Content, await response.Content.ReadAsStringAsync());
     }
 
