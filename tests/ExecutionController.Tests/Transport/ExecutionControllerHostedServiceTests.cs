@@ -204,6 +204,7 @@ public sealed class ExecutionControllerHostedServiceTests
 
     private static ExecutionWindowScheduler CreateScheduler(FakeWorkloadExecutor executor, FakeWorkloadProgressReader progressReader) =>
         new(executor, TimeProvider.System, progressReader,
+            new FakeLogRepository(),
             Options.Create(new ExecutionWindowSchedulerOptions()),
             NullLogger<ExecutionWindowScheduler>.Instance);
 

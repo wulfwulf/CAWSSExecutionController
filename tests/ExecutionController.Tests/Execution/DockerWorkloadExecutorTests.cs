@@ -19,6 +19,23 @@ public class DockerWorkloadExecutorTests
     private const string SystemRegistryImage = RegistryHost + "/alice/trainer:v1";
     private const string NoSuchImage = "No such image";
     private const string PullFailedText = "could not be pulled";
+    private const string RunningState = "running";
+    private const string PausedState = "paused";
+    private const string ExitedState = "exited";
+    private const string CreatedState = "created";
+    private const string DeadState = "dead";
+    private const string RestartingState = "restarting";
+    private const string DaemonUnreachable = "daemon unreachable";
+    private const string WorkloadIdLabel = DockerWorkloadExecutor.WorkloadIdLabel;
+    private const string MissingContainerStatusText = DockerWorkloadExecutor.MissingContainerStatusText;
+    private const string RestartedStatusText = DockerWorkloadExecutor.RestartedStatusText;
+    private const long KilledBySigkillExitCode = 137;
+    private const long KilledBySigtermExitCode = 143;
+    private const int StartedBeforeBootHours = -3;
+    private const int StartedAfterBootHours = 1;
+    private static readonly DateTimeOffset HostBootUtc = new(2026, 10, 7, 6, 0, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset StartedBeforeBootUtc = HostBootUtc.AddHours(StartedBeforeBootHours);
+    private static readonly DateTimeOffset StartedAfterBootUtc = HostBootUtc.AddHours(StartedAfterBootHours);
 
     [Fact]
     public async Task StartAsync_ConfiguredWorkloadNetwork_InjectsDatabaseConnectionAndJoinsTheNetwork()
@@ -428,6 +445,7 @@ public class DockerWorkloadExecutorTests
                 SystemDatabaseConnectionString =
                     $"Host=127.0.0.1;Port={refusedPort};Database=CAWSS;Username=postgres;Password=x;Timeout=2",
             }),
+            new HostBootTime(),
             NullLogger<DockerWorkloadExecutor>.Instance);
         var events = RecordEvents(executor);
 
@@ -437,6 +455,588 @@ public class DockerWorkloadExecutorTests
         // Assert
         Assert.Contains(events, statusChangedEvent => statusChangedEvent.StatusCode == StatusCode.Failed);
         Assert.Equal(string.Empty, handle.ContainerId);
+    }
+
+    [Fact]
+    public async Task StartAsync_Workload_LabelsTheContainerWithItsWorkloadId()
+    {
+        // Arrange
+        CreateContainerParameters? created = null;
+        var containers = new FakeContainerOperations
+        {
+            OnCreate = parameters =>
+            {
+                created = parameters;
+                return new CreateContainerResponse { ID = ContainerId };
+            },
+        };
+        var executor = CreateExecutor(containers);
+        var workloadId = Guid.NewGuid();
+
+        // Act
+        await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(workloadId.ToString(), created!.Labels[WorkloadIdLabel]);
+    }
+
+    [Fact]
+    public async Task StartAsync_NewWorkload_NamesTheContainerAfterTheWorkload()
+    {
+        // Arrange
+        CreateContainerParameters? created = null;
+        var containers = new FakeContainerOperations
+        {
+            OnCreate = parameters =>
+            {
+                created = parameters;
+                return new CreateContainerResponse { ID = ContainerId };
+            },
+        };
+        var executor = CreateExecutor(containers);
+        var workloadId = Guid.NewGuid();
+
+        // Act
+        await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(DockerWorkloadExecutor.ContainerName(workloadId), created!.Name);
+    }
+
+    /// <summary>A concurrent start created the container after this start's lookup; that start starts it.</summary>
+    [Fact]
+    public async Task StartAsync_ContainerCreatedConcurrently_ReturnsItWithoutStartingIt()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var startedIds = new List<string>();
+        var containers = ContainersRecordingStarts(startedIds);
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = CreatedState }, name: DockerWorkloadExecutor.ContainerName(workloadId));
+        HideContainersFromTheFirstLookup(containers);
+        var executor = CreateExecutor(containers);
+        var events = RecordEvents(executor);
+
+        // Act
+        var handle = await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(ContainerId, handle.ContainerId);
+        Assert.Empty(startedIds);
+        Assert.Empty(events);
+    }
+
+    /// <summary>A concurrent start already started the container this start tried to create.</summary>
+    [Fact]
+    public async Task StartAsync_ContainerStartedConcurrently_ReportsItRunning()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var containers = new FakeContainerOperations();
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = RunningState }, name: DockerWorkloadExecutor.ContainerName(workloadId));
+        HideContainersFromTheFirstLookup(containers);
+        var executor = CreateExecutor(containers);
+        var events = RecordEvents(executor);
+
+        // Act
+        var handle = await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(ContainerId, handle.ContainerId);
+        Assert.Equal(StatusCode.Running, Assert.Single(events).StatusCode);
+    }
+
+    [Fact]
+    public async Task StartAsync_NameTakenByUnlabelledContainer_ReportsFailed()
+    {
+        // Arrange
+        const string unlabelledContainerId = "container-by-hand";
+        var workloadId = Guid.NewGuid();
+        var containers = new FakeContainerOperations();
+        containers.AddUnlabelled(unlabelledContainerId, DockerWorkloadExecutor.ContainerName(workloadId));
+        var executor = CreateExecutor(containers);
+        var events = RecordEvents(executor);
+
+        // Act
+        var handle = await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(string.Empty, handle.ContainerId);
+        Assert.Equal(StatusCode.Failed, Assert.Single(events).StatusCode);
+    }
+
+    /// <summary>A retried start, e.g. after its answer was lost, must not start a second container.</summary>
+    [Fact]
+    public async Task StartAsync_CalledTwice_CreatesOneContainerAndReturnsItTwice()
+    {
+        // Arrange
+        var containers = new FakeContainerOperations { OnCreate = _ => new CreateContainerResponse { ID = ContainerId } };
+        var executor = CreateExecutor(containers);
+        var workloadId = Guid.NewGuid();
+        await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Act
+        var handle = await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(1, containers.CreateCount);
+        Assert.Equal(ContainerId, handle.ContainerId);
+    }
+
+    /// <summary>After a restart the container is only known to Docker, by its label.</summary>
+    [Fact]
+    public async Task StartAsync_ContainerFromBeforeARestart_ReturnsItWithoutCreatingOrProvisioning()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var containers = new FakeContainerOperations();
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = RunningState });
+        var provisioner = new FakeExecutionDatabaseProvisioner();
+        var executor = CreateExecutor(containers, provisioner);
+
+        // Act
+        var handle = await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(ContainerId, handle.ContainerId);
+        Assert.Equal(0, containers.CreateCount);
+        Assert.Empty(provisioner.ProvisionedWorkloadIds);
+    }
+
+    [Fact]
+    public async Task StartAsync_SeveralContainersForTheWorkload_AdoptsTheNewest()
+    {
+        // Arrange
+        const string newestContainerId = "container-newest";
+        var workloadId = Guid.NewGuid();
+        var containers = new FakeContainerOperations();
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = ExitedState }, DateTime.UtcNow.AddHours(-1));
+        containers.AddExisting(newestContainerId, workloadId, new ContainerState { Status = RunningState }, DateTime.UtcNow);
+        var executor = CreateExecutor(containers);
+
+        // Act
+        var handle = await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(newestContainerId, handle.ContainerId);
+    }
+
+    /// <summary>The container was created, but the controller stopped before starting it.</summary>
+    [Fact]
+    public async Task StartAsync_ContainerCreatedButNeverStarted_StartsItWithoutCreatingAnother()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var startedIds = new List<string>();
+        var containers = new FakeContainerOperations
+        {
+            OnStart = containerId =>
+            {
+                startedIds.Add(containerId);
+                return true;
+            },
+        };
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = CreatedState });
+        var executor = CreateExecutor(containers);
+        var events = RecordEvents(executor);
+
+        // Act
+        await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal([ContainerId], startedIds);
+        Assert.Equal(0, containers.CreateCount);
+        Assert.Equal(StatusCode.Running, Assert.Single(events).StatusCode);
+    }
+
+    /// <summary>Without the lookup the workload's state is unknown, so nothing is reported and the caller
+    /// retries.</summary>
+    [Fact]
+    public async Task StartAsync_ContainerLookupFails_ThrowsWithoutReportingOrCreating()
+    {
+        // Arrange
+        var containers = new FakeContainerOperations { OnList = _ => throw new InvalidOperationException(DaemonUnreachable) };
+        var executor = CreateExecutor(containers);
+        var events = RecordEvents(executor);
+
+        // Act
+        var exception = await Record.ExceptionAsync(() => executor.StartAsync(NewStartCommand(Guid.NewGuid()), CancellationToken.None));
+
+        // Assert
+        Assert.IsType<InvalidOperationException>(exception);
+        Assert.Empty(events);
+        Assert.Equal(0, containers.CreateCount);
+    }
+
+    /// <summary>R.3: the reported status is the container's actual one.</summary>
+    [Theory]
+    [InlineData(RunningState, StatusCode.Running)]
+    [InlineData(PausedState, StatusCode.Paused)]
+    public async Task AdoptAsync_LiveContainer_ReportsItsActualState(string containerState, string expectedStatusCode)
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var containers = new FakeContainerOperations();
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = containerState });
+        var executor = CreateExecutor(containers);
+        var events = RecordEvents(executor);
+
+        // Act
+        var handle = await executor.AdoptAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(expectedStatusCode, Assert.Single(events).StatusCode);
+        Assert.Equal(ContainerId, handle.ContainerId);
+    }
+
+    /// <summary>A container that exited on its own since the host booted finished.</summary>
+    [Theory]
+    [InlineData(0, StatusCode.Completed)]
+    [InlineData(1, StatusCode.Failed)]
+    [InlineData(255, StatusCode.Failed)]
+    public async Task AdoptAsync_ExitedContainer_ReportsTheOutcomeOfItsExitCode(long exitCode, string expectedStatusCode)
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var containers = new FakeContainerOperations();
+        containers.AddExisting(ContainerId, workloadId, ExitedContainer(exitCode, StartedAfterBootUtc));
+        var executor = CreateExecutor(containers);
+        var events = RecordEvents(executor);
+
+        // Act
+        await executor.AdoptAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(expectedStatusCode, Assert.Single(events).StatusCode);
+    }
+
+    /// <summary>R.3: the runtime ends when the container did, not when it was adopted.</summary>
+    [Fact]
+    public async Task AdoptAsync_ExitedContainer_ReportsWhenItFinished()
+    {
+        // Arrange
+        const string dockerFinishedAt = "2026-10-06T03:15:00.123456789Z";
+        var finishedAt = new DateTimeOffset(2026, 10, 6, 3, 15, 0, TimeSpan.Zero);
+        var workloadId = Guid.NewGuid();
+        var containers = new FakeContainerOperations();
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = ExitedState, FinishedAt = dockerFinishedAt });
+        var executor = CreateExecutor(containers);
+        var events = RecordEvents(executor);
+
+        // Act
+        await executor.AdoptAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(finishedAt, Assert.Single(events).TimestampUtc, TimeSpan.FromSeconds(1));
+    }
+
+    /// <summary>The restart rule: a kill signal or a host restart interrupted the workload, unless it ran out
+    /// of memory.</summary>
+    [Theory]
+    [InlineData(KilledBySigkillExitCode, false, StartedAfterBootHours, true)]
+    [InlineData(KilledBySigtermExitCode, false, StartedAfterBootHours, true)]
+    [InlineData(0, false, StartedBeforeBootHours, true)]
+    [InlineData(1, false, StartedBeforeBootHours, true)]
+    [InlineData(255, false, StartedBeforeBootHours, true)]
+    [InlineData(KilledBySigkillExitCode, true, StartedAfterBootHours, false)]
+    [InlineData(KilledBySigkillExitCode, true, StartedBeforeBootHours, false)]
+    [InlineData(0, false, StartedAfterBootHours, false)]
+    [InlineData(1, false, StartedAfterBootHours, false)]
+    [InlineData(255, false, StartedAfterBootHours, false)]
+    public void WasInterrupted_ExitedContainer_TellsAnInterruptionFromAFinish(long exitCode, bool oomKilled, int startedHoursAfterBoot, bool expected)
+    {
+        // Arrange
+        var state = ExitedContainer(exitCode, HostBootUtc.AddHours(startedHoursAfterBoot), oomKilled);
+
+        // Act
+        var interrupted = DockerWorkloadExecutor.WasInterrupted(state, HostBootUtc);
+
+        // Assert
+        Assert.Equal(expected, interrupted);
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(KilledBySigtermExitCode, true)]
+    public void WasInterrupted_BootTimeUnknown_JudgesByTheExitCodeAlone(long exitCode, bool expected)
+    {
+        // Arrange
+        var state = ExitedContainer(exitCode, StartedBeforeBootUtc);
+
+        // Act
+        var interrupted = DockerWorkloadExecutor.WasInterrupted(state, hostBootTimeUtc: null);
+
+        // Assert
+        Assert.Equal(expected, interrupted);
+    }
+
+    /// <summary>R.1: the same container keeps its output volume, so a checkpointing workload resumes.</summary>
+    [Theory]
+    [InlineData(KilledBySigtermExitCode, StartedAfterBootHours)]
+    [InlineData(0, StartedBeforeBootHours)]
+    public async Task AdoptAsync_InterruptedContainer_StartsTheSameContainerAgain(long exitCode, int startedHoursAfterBoot)
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var startedIds = new List<string>();
+        var containers = ContainersRecordingStarts(startedIds);
+        containers.AddExisting(ContainerId, workloadId, ExitedContainer(exitCode, HostBootUtc.AddHours(startedHoursAfterBoot)));
+        var executor = CreateExecutor(containers);
+
+        // Act
+        await executor.AdoptAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal([ContainerId], startedIds);
+        Assert.Equal(0, containers.CreateCount);
+    }
+
+    [Fact]
+    public async Task AdoptAsync_InterruptedContainer_ReportsItRunningAgain()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var containers = new FakeContainerOperations();
+        containers.AddExisting(ContainerId, workloadId, ExitedContainer(KilledBySigkillExitCode, StartedAfterBootUtc));
+        var executor = CreateExecutor(containers);
+        var events = RecordEvents(executor);
+
+        // Act
+        await executor.AdoptAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        var running = Assert.Single(events);
+        Assert.Equal(StatusCode.Running, running.StatusCode);
+        Assert.Equal(RestartedStatusText, running.StatusText);
+    }
+
+    /// <summary>The handle's container id makes the start endpoint register the windows again, so a workload
+    /// started again outside its windows is paused at once.</summary>
+    [Fact]
+    public async Task StartAsync_InterruptedContainer_ReturnsItsHandle()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var containers = new FakeContainerOperations();
+        containers.AddExisting(ContainerId, workloadId, ExitedContainer(0, StartedBeforeBootUtc));
+        var executor = CreateExecutor(containers);
+
+        // Act
+        var handle = await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(ContainerId, handle.ContainerId);
+    }
+
+    [Fact]
+    public async Task AdoptAsync_InterruptedContainerExitsAgain_ReportsThatExit()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var containers = new FakeContainerOperations { OnWait = _ => new ContainerWaitResponse { StatusCode = 0 } };
+        containers.AddExisting(ContainerId, workloadId, ExitedContainer(0, StartedBeforeBootUtc));
+        var executor = CreateExecutor(containers);
+        var events = RecordEvents(executor);
+
+        // Act
+        await executor.AdoptAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal([StatusCode.Running, StatusCode.Completed], events.Select(statusChangedEvent => statusChangedEvent.StatusCode));
+    }
+
+    [Fact]
+    public async Task AdoptAsync_ContainerKilledForMemory_ReportsFailedWithoutStartingIt()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var startedIds = new List<string>();
+        var containers = ContainersRecordingStarts(startedIds);
+        containers.AddExisting(ContainerId, workloadId, ExitedContainer(KilledBySigkillExitCode, StartedBeforeBootUtc, oomKilled: true));
+        var executor = CreateExecutor(containers);
+        var events = RecordEvents(executor);
+
+        // Act
+        await executor.AdoptAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(StatusCode.Failed, Assert.Single(events).StatusCode);
+        Assert.Empty(startedIds);
+    }
+
+    /// <summary>Docker can't start a dead container (one it failed to remove).</summary>
+    [Fact]
+    public async Task AdoptAsync_DeadContainerKilledBySignal_ReportsFailedWithoutStartingIt()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var startedIds = new List<string>();
+        var containers = ContainersRecordingStarts(startedIds);
+        var deadState = ExitedContainer(KilledBySigkillExitCode, StartedAfterBootUtc);
+        deadState.Status = DeadState;
+        containers.AddExisting(ContainerId, workloadId, deadState);
+        var executor = CreateExecutor(containers);
+        var events = RecordEvents(executor);
+
+        // Act
+        await executor.AdoptAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(StatusCode.Failed, Assert.Single(events).StatusCode);
+        Assert.Empty(startedIds);
+    }
+
+    /// <summary>An exit this service already reported is final, even if a signal caused it.</summary>
+    [Fact]
+    public async Task AdoptAsync_KilledContainerWhoseExitWasReported_DoesNotStartItAgain()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var startedIds = new List<string>();
+        var containers = ContainersRecordingStarts(startedIds);
+        containers.OnWait = _ => new ContainerWaitResponse { StatusCode = KilledBySigtermExitCode };
+        var executor = CreateExecutor(containers);
+        await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
+        containers.Containers[ContainerId].State = ExitedContainer(KilledBySigtermExitCode, StartedAfterBootUtc);
+
+        // Act
+        await executor.AdoptAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal([ContainerId], startedIds);
+    }
+
+    /// <summary>The watcher is still waiting to report the kill, so this service is up and saw the exit.</summary>
+    [Fact]
+    public async Task AdoptAsync_KilledContainerWhoseExitIsStillBeingReported_ReportsFailedWithoutStartingIt()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var startedIds = new List<string>();
+        var containers = ContainersRecordingStarts(startedIds);
+        containers.OnWait = _ => new ContainerWaitResponse { StatusCode = KilledBySigkillExitCode };
+        var executor = CreateExecutor(containers, killedExitReportDelaySeconds: 60);
+        var events = RecordEvents(executor);
+        await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
+        containers.Containers[ContainerId].State = ExitedContainer(KilledBySigkillExitCode, StartedAfterBootUtc);
+
+        // Act
+        await executor.AdoptAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal([ContainerId], startedIds);
+        Assert.Equal(StatusCode.Failed, events[^1].StatusCode);
+    }
+
+    /// <summary>A host shutdown stops this service within the delay, so the kill is never reported and
+    /// adoption starts the workload again after the restart.</summary>
+    [Fact]
+    public async Task StartAsync_ContainerKilledBySignal_DoesNotReportTheExitBeforeTheDelay()
+    {
+        // Arrange
+        var containers = new FakeContainerOperations
+        {
+            OnCreate = _ => new CreateContainerResponse { ID = ContainerId },
+            OnWait = _ => new ContainerWaitResponse { StatusCode = KilledBySigtermExitCode },
+        };
+        var executor = CreateExecutor(containers, killedExitReportDelaySeconds: 60);
+        var events = RecordEvents(executor);
+
+        // Act
+        await executor.StartAsync(NewStartCommand(Guid.NewGuid()), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(StatusCode.Running, Assert.Single(events).StatusCode);
+    }
+
+    /// <summary>R.1: a workload that already ran is never started again from scratch on top of its data.</summary>
+    [Fact]
+    public async Task AdoptAsync_NoContainer_ReportsFailedWithoutCreatingOne()
+    {
+        // Arrange
+        var containers = new FakeContainerOperations();
+        var executor = CreateExecutor(containers);
+        var events = RecordEvents(executor);
+
+        // Act
+        var handle = await executor.AdoptAsync(NewStartCommand(Guid.NewGuid()), CancellationToken.None);
+
+        // Assert
+        var failed = Assert.Single(events);
+        Assert.Equal(StatusCode.Failed, failed.StatusCode);
+        Assert.Equal(MissingContainerStatusText, failed.StatusText);
+        Assert.Equal(string.Empty, handle.ContainerId);
+        Assert.Equal(0, containers.CreateCount);
+    }
+
+    [Fact]
+    public async Task AdoptAsync_PausedContainer_LaterResumeUnpausesThatContainer()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        string? unpausedContainerId = null;
+        var containers = new FakeContainerOperations { OnUnpause = containerId => unpausedContainerId = containerId };
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = PausedState });
+        var executor = CreateExecutor(containers);
+        await executor.AdoptAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Act
+        await executor.ResumeAsync(workloadId, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(ContainerId, unpausedContainerId);
+    }
+
+    /// <summary>R.2: e.g. a container Docker is restarting or removing.</summary>
+    [Fact]
+    public async Task AdoptAsync_ContainerInAnUnexpectedState_ReportsFailed()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var containers = new FakeContainerOperations();
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = RestartingState });
+        var executor = CreateExecutor(containers);
+        var events = RecordEvents(executor);
+
+        // Act
+        await executor.AdoptAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(StatusCode.Failed, Assert.Single(events).StatusCode);
+    }
+
+    [Fact]
+    public async Task StartAsync_ContainerCreatedButDockerRefusesToStartIt_ReportsFailed()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var containers = new FakeContainerOperations { OnStart = _ => false };
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = CreatedState });
+        var executor = CreateExecutor(containers);
+        var events = RecordEvents(executor);
+
+        // Act
+        await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(StatusCode.Failed, Assert.Single(events).StatusCode);
+    }
+
+    /// <summary>A stop that arrives after a restart, before the workload was adopted, still stops it.</summary>
+    [Fact]
+    public async Task StopAsync_ContainerFromBeforeARestart_StopsItFoundByItsLabel()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var stoppedIds = new List<string>();
+        var containers = new FakeContainerOperations { OnStop = (containerId, _) => stoppedIds.Add(containerId) };
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = RunningState });
+        var executor = CreateExecutor(containers);
+
+        // Act
+        await executor.StopAsync(workloadId, CancellationToken.None);
+
+        // Assert
+        Assert.Equal([ContainerId], stoppedIds);
     }
 
     [Fact]
@@ -478,7 +1078,7 @@ public class DockerWorkloadExecutorTests
     /// <summary>A pause failing (409) after the container already exited and reported Completed must
     /// not add a Failed status.</summary>
     [Fact]
-    public async Task PauseAsync_ContainerAlreadyExited_KeepsTheCompletedStatus()
+    public async Task PauseAsync_ContainerAlreadyExited_ReportsNoFailedStatus()
     {
         // Arrange
         var workloadId = Guid.NewGuid();
@@ -493,12 +1093,113 @@ public class DockerWorkloadExecutorTests
         await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
 
         // Act
-        await executor.PauseAsync(workloadId, CancellationToken.None);
+        await Record.ExceptionAsync(() => executor.PauseAsync(workloadId, CancellationToken.None));
 
         // Assert
         Assert.Equal(
             StatusCode.Completed,
             Assert.Single(events, statusChangedEvent => statusChangedEvent.StatusCode is StatusCode.Completed or StatusCode.Failed).StatusCode);
+    }
+
+    /// <summary>R.1: the container is left as it was and the caller retries; the workload isn't failed.</summary>
+    [Fact]
+    public async Task PauseAsync_DockerFails_ThrowsWithoutReportingAStatus()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var containers = new FakeContainerOperations
+        {
+            OnPause = _ => throw new DockerApiException(HttpStatusCode.InternalServerError, "cgroup freeze failed"),
+        };
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = RunningState });
+        var executor = CreateExecutor(containers);
+        var events = RecordEvents(executor);
+
+        // Act
+        var exception = await Record.ExceptionAsync(() => executor.PauseAsync(workloadId, CancellationToken.None));
+
+        // Assert
+        Assert.IsType<DockerApiException>(exception);
+        Assert.Empty(events);
+    }
+
+    [Fact]
+    public async Task ResumeAsync_DockerFails_ThrowsWithoutReportingAStatus()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var containers = new FakeContainerOperations
+        {
+            OnUnpause = _ => throw new DockerApiException(HttpStatusCode.InternalServerError, "cgroup thaw failed"),
+        };
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = PausedState });
+        var executor = CreateExecutor(containers);
+        var events = RecordEvents(executor);
+
+        // Act
+        var exception = await Record.ExceptionAsync(() => executor.ResumeAsync(workloadId, CancellationToken.None));
+
+        // Assert
+        Assert.IsType<DockerApiException>(exception);
+        Assert.Empty(events);
+    }
+
+    /// <summary>E.g. an earlier pause timed out but took effect, and Docker now answers 409.</summary>
+    [Fact]
+    public async Task PauseAsync_DockerFailsButTheContainerIsPaused_ReportsPaused()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var containers = new FakeContainerOperations
+        {
+            OnPause = _ => throw new DockerApiException(HttpStatusCode.Conflict, "container is already paused"),
+        };
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = PausedState });
+        var executor = CreateExecutor(containers);
+        var events = RecordEvents(executor);
+
+        // Act
+        await executor.PauseAsync(workloadId, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(StatusCode.Paused, Assert.Single(events).StatusCode);
+    }
+
+    [Fact]
+    public async Task ResumeAsync_ContainerRemoved_ReportsFailed()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var containers = new FakeContainerOperations
+        {
+            OnUnpause = _ => throw new DockerContainerNotFoundException(HttpStatusCode.NotFound, "No such container"),
+        };
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = PausedState });
+        var executor = CreateExecutor(containers);
+        var events = RecordEvents(executor);
+
+        // Act
+        await executor.ResumeAsync(workloadId, CancellationToken.None);
+
+        // Assert
+        var failed = Assert.Single(events);
+        Assert.Equal(StatusCode.Failed, failed.StatusCode);
+        Assert.Equal(MissingContainerStatusText, failed.StatusText);
+    }
+
+    /// <summary>Without Docker the container's state is unknown, so the caller retries.</summary>
+    [Fact]
+    public async Task PauseAsync_ContainerLookupFails_Throws()
+    {
+        // Arrange
+        var containers = new FakeContainerOperations { OnList = _ => throw new InvalidOperationException(DaemonUnreachable) };
+        var executor = CreateExecutor(containers);
+
+        // Act
+        var exception = await Record.ExceptionAsync(() => executor.PauseAsync(Guid.NewGuid(), CancellationToken.None));
+
+        // Assert
+        Assert.IsType<InvalidOperationException>(exception);
     }
 
     /// <summary>R.1: resume reuses the same container, so the workload's state survives.</summary>
@@ -549,6 +1250,21 @@ public class DockerWorkloadExecutorTests
 
         // Assert
         Assert.Equal([workloadId], provisioner.ProvisionedWorkloadIds);
+    }
+
+    [Fact]
+    public async Task StopAsync_UntrackedWorkload_ReportsFailedWithoutThrowing()
+    {
+        // Arrange
+        var executor = CreateExecutor(new FakeContainerOperations());
+        var events = RecordEvents(executor);
+
+        // Act
+        var exception = await Record.ExceptionAsync(() => executor.StopAsync(Guid.NewGuid(), CancellationToken.None));
+
+        // Assert
+        Assert.Null(exception);
+        Assert.Equal(StatusCode.Failed, Assert.Single(events).StatusCode);
     }
 
     [Fact]
@@ -617,19 +1333,40 @@ public class DockerWorkloadExecutorTests
     private static DockerWorkloadExecutor CreateExecutor(
         FakeContainerOperations containers, FakeExecutionDatabaseProvisioner? provisioner = null,
         string? workloadNetwork = null, int stopGraceSeconds = 10, FakeImageOperations? images = null,
-        string? registryUrl = null, string? registryUsername = null, string? registryPassword = null) =>
+        string? registryUrl = null, string? registryUsername = null, string? registryPassword = null,
+        int killedExitReportDelaySeconds = 0) =>
         new(containers,
             images ?? new FakeImageOperations(),
             Options.Create(new DockerWorkloadExecutorOptions
             {
                 WorkloadNetwork = workloadNetwork,
                 StopGraceSeconds = stopGraceSeconds,
+                KilledExitReportDelaySeconds = killedExitReportDelaySeconds,
                 RegistryUrl = registryUrl,
                 RegistryUsername = registryUsername,
                 RegistryPassword = registryPassword,
             }),
             NullLogger<DockerWorkloadExecutor>.Instance,
-            provisioner ?? new FakeExecutionDatabaseProvisioner());
+            provisioner ?? new FakeExecutionDatabaseProvisioner(),
+            new HostBootTime(() => [$"btime {HostBootUtc.ToUnixTimeSeconds()}"]));
+
+    private static ContainerState ExitedContainer(long exitCode, DateTimeOffset startedAtUtc, bool oomKilled = false) => new()
+    {
+        Status = ExitedState,
+        ExitCode = exitCode,
+        StartedAt = startedAtUtc.ToString("o"),
+        OOMKilled = oomKilled,
+    };
+
+    private static FakeContainerOperations ContainersRecordingStarts(List<string> startedIds) => new()
+    {
+        OnCreate = _ => new CreateContainerResponse { ID = ContainerId },
+        OnStart = containerId =>
+        {
+            startedIds.Add(containerId);
+            return true;
+        },
+    };
 
     private static DockerWorkloadExecutor CreateExecutorWithRegistry(FakeImageOperations images, string registryUrl = RegistryUrl) =>
         CreateExecutor(new FakeContainerOperations(), images: images,
@@ -640,6 +1377,14 @@ public class DockerWorkloadExecutorTests
     {
         OnCreate = _ => throw new DockerImageNotFoundException(HttpStatusCode.NotFound, NoSuchImage),
     };
+
+    /// <summary>Makes the first lookup find nothing, as if the container was created right after it.</summary>
+    private static void HideContainersFromTheFirstLookup(FakeContainerOperations containers) =>
+        containers.OnList = _ =>
+        {
+            containers.OnList = null;
+            return [];
+        };
 
     private static List<StatusChangedEvent> RecordEvents(DockerWorkloadExecutor executor)
     {
