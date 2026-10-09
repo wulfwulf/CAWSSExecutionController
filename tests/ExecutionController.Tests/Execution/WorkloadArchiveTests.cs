@@ -7,6 +7,7 @@ namespace ExecutionController.Tests.Execution;
 public sealed class WorkloadArchiveTests : IDisposable
 {
     private const string Log = "step 1/1 complete\n";
+    private const string CompletedStatusText = "Container exited on its own";
 
     private readonly TemporaryWorkloadArchive _archive = new();
 
@@ -16,7 +17,7 @@ public sealed class WorkloadArchiveTests : IDisposable
     public async Task FindRecordAsync_RecordSaved_ReturnsIt()
     {
         // Arrange
-        var record = new WorkloadRecord(Guid.NewGuid(), DateTimeOffset.UtcNow, StatusCode.Completed, "Container exited on its own");
+        var record = new WorkloadRecord(Guid.NewGuid(), DateTimeOffset.UtcNow, StatusCode.Completed, CompletedStatusText);
         await _archive.Archive.SaveRecordAsync(record, CancellationToken.None);
 
         // Act
@@ -29,8 +30,11 @@ public sealed class WorkloadArchiveTests : IDisposable
     [Fact]
     public async Task FindRecordAsync_NothingSaved_ReturnsNull()
     {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+
         // Act
-        var found = await _archive.Archive.FindRecordAsync(Guid.NewGuid(), CancellationToken.None);
+        var found = await _archive.Archive.FindRecordAsync(workloadId, CancellationToken.None);
 
         // Assert
         Assert.Null(found);
@@ -53,8 +57,11 @@ public sealed class WorkloadArchiveTests : IDisposable
     [Fact]
     public void OpenLog_NothingSaved_ReturnsNull()
     {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+
         // Act
-        var log = _archive.Archive.OpenLog(Guid.NewGuid());
+        var log = _archive.Archive.OpenLog(workloadId);
 
         // Assert
         Assert.Null(log);
@@ -68,7 +75,7 @@ public sealed class WorkloadArchiveTests : IDisposable
         var workloadId = Guid.NewGuid();
 
         // Act
-        await Assert.ThrowsAsync<IOException>(() => _archive.Archive.SaveLogAsync(
+        var exception = await Record.ExceptionAsync(() => _archive.Archive.SaveLogAsync(
             workloadId,
             async (destination, token) =>
             {
@@ -78,6 +85,7 @@ public sealed class WorkloadArchiveTests : IDisposable
             CancellationToken.None));
 
         // Assert
+        Assert.IsType<IOException>(exception);
         Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(_archive.LogPath(workloadId))!));
     }
 
@@ -100,8 +108,11 @@ public sealed class WorkloadArchiveTests : IDisposable
     [Fact]
     public void Delete_NothingSaved_DoesNotThrow()
     {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+
         // Act
-        var exception = Record.Exception(() => _archive.Archive.Delete(Guid.NewGuid()));
+        var exception = Record.Exception(() => _archive.Archive.Delete(workloadId));
 
         // Assert
         Assert.Null(exception);
@@ -140,8 +151,11 @@ public sealed class WorkloadArchiveTests : IDisposable
     [Fact]
     public void ListRecordedWorkloadIds_NothingSaved_ReturnsNone()
     {
+        // Arrange
+        var archive = _archive.Archive;
+
         // Act
-        var workloadIds = _archive.Archive.ListRecordedWorkloadIds();
+        var workloadIds = archive.ListRecordedWorkloadIds();
 
         // Assert
         Assert.Empty(workloadIds);
@@ -149,7 +163,7 @@ public sealed class WorkloadArchiveTests : IDisposable
 
     private Task SaveRecordAsync(Guid workloadId) =>
         _archive.Archive.SaveRecordAsync(
-            new WorkloadRecord(workloadId, DateTimeOffset.UtcNow, StatusCode.Completed, "Container exited on its own"), CancellationToken.None);
+            new WorkloadRecord(workloadId, DateTimeOffset.UtcNow, StatusCode.Completed, CompletedStatusText), CancellationToken.None);
 
     private Task SaveLogAsync(Guid workloadId) =>
         _archive.Archive.SaveLogAsync(

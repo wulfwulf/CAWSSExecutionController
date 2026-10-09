@@ -161,14 +161,16 @@ public sealed class DockerWorkloadOutputStoreTests : IDisposable
         Assert.Equal(logs, Encoding.UTF8.GetString(destination.Written.ToArray()));
     }
 
-    /// <summary>Fund 6: the saved log outlives the removed container.</summary>
+    /// <summary>The saved log outlives the removed container.</summary>
     [Fact]
     public async Task FindLogsAsync_LogSaved_WritesTheSavedLog()
     {
         // Arrange
         const string savedLog = "saved\n";
+        const string liveLog = "live\n";
+        const string containerId = "container";
         var workloadId = Guid.NewGuid();
-        AddContainer(workloadId, "container", DateTime.UtcNow, "live\n");
+        AddContainer(workloadId, containerId, DateTime.UtcNow, liveLog);
         await _archive.Archive.SaveLogAsync(
             workloadId, (destination, token) => destination.WriteAsync(Encoding.UTF8.GetBytes(savedLog), token).AsTask(), CancellationToken.None);
         var store = CreateStore();

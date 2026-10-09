@@ -10,7 +10,7 @@ using Microsoft.Extensions.Options;
 namespace ExecutionController.Tests.Execution;
 
 /// <summary>
-/// Fund 6: a finished workload's container is removed once its final status was delivered, and its output
+/// A finished workload's container is removed once its final status was delivered, and its output
 /// volume and saved log are deleted RetentionDays after it finished. The Backend API's history is never
 /// touched from here.
 /// </summary>
@@ -18,7 +18,14 @@ public sealed class WorkloadCleanupTests : IDisposable
 {
     private const string ContainerId = "container-1";
     private const string ContainerLog = "step 1/1 complete\n";
+    private const string SecondContainerId = "container-2";
+    private const string FailingContainerId = "container-failing";
+    private const string RunningState = "running";
+    private const string ExitedState = "exited";
+    private const string DeadState = "dead";
+    private const string UnsetDockerTimestamp = "0001-01-01T00:00:00Z";
     private const int RetentionDays = 7;
+    private const int SweepIntervalMinutes = 60;
     private static readonly DateTimeOffset Now = new(2026, 10, 7, 12, 0, 0, TimeSpan.Zero);
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
 
@@ -146,7 +153,7 @@ public sealed class WorkloadCleanupTests : IDisposable
     {
         // Arrange
         var runningWorkloadId = AddExitedContainer();
-        var finishedWorkloadId = AddExitedContainer("container-2");
+        var finishedWorkloadId = AddExitedContainer(SecondContainerId);
         using var cleanup = await StartCleanupAsync();
 
         // Act
@@ -155,7 +162,7 @@ public sealed class WorkloadCleanupTests : IDisposable
         await WaitUntilAsync(() => _containers.Removed.Count > 0);
 
         // Assert
-        Assert.Equal(["container-2"], _containers.Removed);
+        Assert.Equal([SecondContainerId], _containers.Removed);
     }
 
     /// <summary>R.2: one workload's failed cleanup doesn't stop the next one's.</summary>
@@ -163,8 +170,8 @@ public sealed class WorkloadCleanupTests : IDisposable
     public async Task Delivered_CleanupOfOneWorkloadFails_StillCleansUpTheNext()
     {
         // Arrange
-        var failingWorkloadId = AddExitedContainer("container-failing");
-        _containers.FailingRemovals.Add("container-failing");
+        var failingWorkloadId = AddExitedContainer(FailingContainerId);
+        _containers.FailingRemovals.Add(FailingContainerId);
         var workloadId = AddExitedContainer();
         using var cleanup = await StartCleanupAsync();
 
@@ -301,7 +308,7 @@ public sealed class WorkloadCleanupTests : IDisposable
     {
         // Arrange
         var workloadId = Guid.NewGuid();
-        _containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = "running" });
+        _containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = RunningState });
         AddVolume(workloadId, createdAt: Now.AddDays(-30));
         var cleanup = CreateCleanup();
 
@@ -317,7 +324,7 @@ public sealed class WorkloadCleanupTests : IDisposable
     {
         // Arrange
         var workloadId = Guid.NewGuid();
-        _containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = "dead", FinishedAt = "0001-01-01T00:00:00Z" });
+        _containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = DeadState, FinishedAt = UnsetDockerTimestamp });
         AddVolume(workloadId, createdAt: Now.AddDays(-RetentionDays - 1));
         var cleanup = CreateCleanup();
 
@@ -349,11 +356,12 @@ public sealed class WorkloadCleanupTests : IDisposable
     {
         // Arrange
         const string volumeName = "not-a-workload";
+        const string labelThatIsNotAWorkloadId = "abc";
         _volumes.Volumes[volumeName] = new VolumeResponse
         {
             Name = volumeName,
             CreatedAt = Now.AddDays(-30).ToString("O"),
-            Labels = new Dictionary<string, string> { [WorkloadContainerLookup.WorkloadIdLabel] = "abc" },
+            Labels = new Dictionary<string, string> { [WorkloadContainerLookup.WorkloadIdLabel] = labelThatIsNotAWorkloadId },
         };
         var cleanup = CreateCleanup();
 
@@ -408,7 +416,7 @@ public sealed class WorkloadCleanupTests : IDisposable
         using var cleanup = await StartCleanupAsync();
 
         // Act
-        _timeProvider.Advance(TimeSpan.FromMinutes(60));
+        _timeProvider.Advance(TimeSpan.FromMinutes(SweepIntervalMinutes));
         await WaitUntilAsync(() => _volumes.Removed.Count > 0);
 
         // Assert
@@ -447,7 +455,7 @@ public sealed class WorkloadCleanupTests : IDisposable
 
     private WorkloadCleanup CreateCleanup() =>
         new(_statusDelivery, _containers, _volumes, _archive.Archive, _timeProvider,
-            Options.Create(new WorkloadRetentionOptions { RetentionDays = RetentionDays, SweepIntervalMinutes = 60 }),
+            Options.Create(new WorkloadRetentionOptions { RetentionDays = RetentionDays, SweepIntervalMinutes = SweepIntervalMinutes }),
             NullLogger<WorkloadCleanup>.Instance);
 
     /// <summary>Starts the service and waits for its startup sweep, so it is running.</summary>
@@ -464,7 +472,7 @@ public sealed class WorkloadCleanupTests : IDisposable
         var workloadId = Guid.NewGuid();
         _containers.AddExisting(containerId, workloadId, new ContainerState
         {
-            Status = "exited",
+            Status = ExitedState,
             FinishedAt = (finishedAt ?? Now.AddMinutes(-1)).ToString("O"),
         });
         _containers.Logs[containerId] = ContainerLog;

@@ -92,9 +92,9 @@ public sealed class WebSocketTransportAdapter : IAsyncDisposable
         }
     }
 
-    private async Task SendPendingAsync(CancellationToken ct)
+    private async Task SendPendingAsync(CancellationToken cancellationToken)
     {
-        while (await _outbox.WaitToReadAsync(ct))
+        while (await _outbox.WaitToReadAsync(cancellationToken))
         {
             // Peek, send, then remove, so a failed send is retried on the next connection.
             if (!_outbox.TryPeek(out var statusChangedEvent))
@@ -105,11 +105,11 @@ public sealed class WebSocketTransportAdapter : IAsyncDisposable
             try
             {
                 var json = JsonSerializer.SerializeToUtf8Bytes(statusChangedEvent, JsonOptions);
-                await _socket.SendAsync(json, WebSocketMessageType.Text, endOfMessage: true, ct);
+                await _socket.SendAsync(json, WebSocketMessageType.Text, endOfMessage: true, cancellationToken);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                _logger.LogError(ex, "Failed to send status update for workload {WorkloadId}; will retry after reconnecting",
+                _logger.LogError(exception, "Failed to send status update for workload {WorkloadId}; will retry after reconnecting",
                     statusChangedEvent.WorkloadId);
                 return;
             }

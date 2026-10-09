@@ -60,7 +60,7 @@ public sealed class WebSocketTransportAdapterTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask);
     }
 
-    /// <summary>Fund 6: what was sent may be cleaned up, so the cleanup learns about it.</summary>
+    /// <summary>What was sent may be cleaned up, so the cleanup learns about it.</summary>
     [Fact]
     public async Task RunAsync_EventSent_ReportsItAsDelivered()
     {
@@ -87,7 +87,7 @@ public sealed class WebSocketTransportAdapterTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask);
     }
 
-    /// <summary>Fund 6: an event that wasn't sent never lets the workload be cleaned up.</summary>
+    /// <summary>An event that wasn't sent never lets the workload be cleaned up.</summary>
     [Fact]
     public async Task RunAsync_SendFails_ReportsNothingAsDelivered()
     {

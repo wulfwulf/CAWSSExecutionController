@@ -43,15 +43,15 @@ builder.Services.Configure<DiskSpaceGuardOptions>(options =>
 });
 builder.Services.AddSingleton<DiskSpaceGuard>();
 
-builder.Services.Configure<WorkloadRetentionOptions>(o =>
+builder.Services.Configure<WorkloadRetentionOptions>(options =>
 {
-    configuration.GetSection(WorkloadRetentionOptions.SectionName).Bind(o);
-    o.DataPath = configuration["EXECUTION_CONTROLLER_DATA_PATH"] ?? o.DataPath;
-    o.RetentionDays = configuration.GetValue("OUTPUT_RETENTION_DAYS", o.RetentionDays);
+    configuration.GetSection(WorkloadRetentionOptions.SectionName).Bind(options);
+    options.DataPath = configuration["EXECUTION_CONTROLLER_DATA_PATH"] ?? options.DataPath;
+    options.RetentionDays = configuration.GetValue("OUTPUT_RETENTION_DAYS", options.RetentionDays);
 });
 builder.Services.AddOptions<WorkloadRetentionOptions>()
-    .Validate(o => o.RetentionDays >= 1, "OUTPUT_RETENTION_DAYS must be at least 1")
-    .Validate(o => o.SweepIntervalMinutes >= 1, "WorkloadRetention:SweepIntervalMinutes must be at least 1")
+    .Validate(options => options.RetentionDays >= 1, "OUTPUT_RETENTION_DAYS must be at least 1")
+    .Validate(options => options.SweepIntervalMinutes >= 1, "WorkloadRetention:SweepIntervalMinutes must be at least 1")
     .ValidateOnStart();
 builder.Services.AddSingleton<WorkloadArchive>();
 builder.Services.AddSingleton<StatusDelivery>();
