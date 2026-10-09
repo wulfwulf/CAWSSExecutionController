@@ -45,7 +45,6 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
     private readonly IVolumeOperations _volumes;
     private readonly DockerWorkloadExecutorOptions _options;
     private readonly ILogger<DockerWorkloadExecutor> _logger;
-    private readonly IExecutionDatabaseProvisioner _executionDatabaseProvisioner;
     private readonly HostBootTime _hostBootTime;
     private readonly ConcurrentDictionary<Guid, string> _containerIdsByWorkload = new();
 
@@ -65,28 +64,14 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         IImageOperations images,
         IVolumeOperations volumes,
         IOptions<DockerWorkloadExecutorOptions> options,
-        IOptions<ExecutionDatabaseProvisionerOptions> executionDatabaseOptions,
         HostBootTime hostBootTime,
         ILogger<DockerWorkloadExecutor> logger)
-        : this(containers, images, volumes, options, logger, new ExecutionDatabaseProvisioner(executionDatabaseOptions, logger), hostBootTime)
-    {
-    }
-
-    internal DockerWorkloadExecutor(
-        IContainerOperations containers,
-        IImageOperations images,
-        IVolumeOperations volumes,
-        IOptions<DockerWorkloadExecutorOptions> options,
-        ILogger<DockerWorkloadExecutor> logger,
-        IExecutionDatabaseProvisioner executionDatabaseProvisioner,
-        HostBootTime hostBootTime)
     {
         _containers = containers;
         _images = images;
         _volumes = volumes;
         _options = options.Value;
         _logger = logger;
-        _executionDatabaseProvisioner = executionDatabaseProvisioner;
         _hostBootTime = hostBootTime;
         _registryAuth = BuildRegistryAuth(_options);
     }
@@ -122,7 +107,6 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         try
         {
             var pullError = await TryPullImageAsync(command.DockerImage, cancellationToken);
-            var executionDatabase = await _executionDatabaseProvisioner.ProvisionAsync(command.WorkloadId, cancellationToken);
             var outputVolume = await CreateOutputVolumeAsync(command.WorkloadId, cancellationToken);
 
             CreateContainerResponse response;
@@ -133,14 +117,12 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
                     Name = ContainerName(command.WorkloadId),
                     Image = command.DockerImage,
                     Labels = new Dictionary<string, string> { [WorkloadContainerLookup.WorkloadIdLabel] = command.WorkloadId.ToString() },
-                    Env = BuildEnv(executionDatabase),
                     HostConfig = new HostConfig
                     {
                         NanoCPUs = command.VCpu * 1_000_000_000L,
                         Memory = command.RamMb * 1024L * 1024L,
                         RestartPolicy = new RestartPolicy { Name = RestartPolicyKind.No },
-                        // null = Docker's default bridge
-                        NetworkMode = string.IsNullOrWhiteSpace(_options.WorkloadNetwork) ? null : _options.WorkloadNetwork,
+                        BlkioWeight = _options.BlkioWeight,
                         Mounts =
                         [
                             new Mount { Type = "volume", Source = outputVolume, Target = command.OutputPath ?? OutputVolume.DefaultPath },
@@ -156,6 +138,12 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
             catch (DockerApiException exception) when (exception.StatusCode == HttpStatusCode.Conflict)
             {
                 return await AdoptConcurrentlyCreatedAsync(command.WorkloadId, cancellationToken);
+            }
+
+            foreach (var warning in response.Warnings ?? [])
+            {
+                // E.g. that the kernel discards BlkioWeight; the container still runs.
+                _logger.LogWarning("Docker warning for workload {WorkloadId}: {Warning}", command.WorkloadId, warning);
             }
 
             _containerIdsByWorkload[command.WorkloadId] = response.ID;
@@ -303,17 +291,6 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
             Labels = new Dictionary<string, string> { [WorkloadContainerLookup.WorkloadIdLabel] = workloadId.ToString() },
         }, cancellationToken);
         return volume.Name;
-    }
-
-    private static List<string> BuildEnv(ExecutionDatabaseHandle executionDatabase)
-    {
-        var env = new List<string> { $"EXECUTION_DB_CONNECTION_STRING={executionDatabase.ConnectionString}" };
-        if (executionDatabase.Url is not null)
-        {
-            env.Add($"EXECUTION_DB_URL={executionDatabase.Url}");
-        }
-
-        return env;
     }
 
     /// <summary>Pulls the image users pushed from their own machine. Returns the error instead of throwing,

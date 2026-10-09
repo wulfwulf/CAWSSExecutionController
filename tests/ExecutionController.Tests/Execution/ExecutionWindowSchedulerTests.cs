@@ -296,7 +296,7 @@ public sealed class ExecutionWindowSchedulerTests
     public async Task Register_ReadingProgressFailedOnce_ReportsAtTheNextInterval()
     {
         // Arrange
-        var progressReader = new FakeWorkloadProgressReader { Failure = new InvalidOperationException("db down"), Progress = 70m };
+        var progressReader = new FakeWorkloadProgressReader { Failure = new InvalidOperationException("docker down"), Progress = 70m };
         var sut = CreateSut(progressReader);
         var reports = RecordReports(sut.Scheduler);
         sut.Scheduler.Register(Guid.NewGuid(), []);

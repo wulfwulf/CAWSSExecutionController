@@ -4,6 +4,7 @@ using Docker.DotNet;
 using Docker.DotNet.Models;
 using ExecutionController.Execution;
 using ExecutionController.Tests.Fakes;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -37,74 +38,56 @@ public class DockerWorkloadExecutorTests
     private static readonly DateTimeOffset StartedBeforeBootUtc = HostBootUtc.AddHours(StartedBeforeBootHours);
     private static readonly DateTimeOffset StartedAfterBootUtc = HostBootUtc.AddHours(StartedAfterBootHours);
 
+    /// <summary>Workloads get no database connection and stay on Docker's default network.</summary>
     [Fact]
-    public async Task StartAsync_ConfiguredWorkloadNetwork_InjectsDatabaseConnectionAndJoinsTheNetwork()
+    public async Task StartAsync_Workload_GetsNoEnvironmentOrNetworkOfItsOwn()
     {
         // Arrange
         CreateContainerParameters? created = null;
-        var containers = new FakeContainerOperations
-        {
-            OnCreate = parameters =>
-            {
-                created = parameters;
-                return new CreateContainerResponse { ID = ContainerId };
-            },
-        };
-        var provisioner = new FakeExecutionDatabaseProvisioner
-        {
-            OnProvision = _ => new ExecutionDatabaseHandle("Host=postgres;Username=r", "postgresql://r:p@postgres:5432/CAWSS"),
-        };
-        var executor = CreateExecutor(containers, provisioner, workloadNetwork: "cawss-execution-db");
+        var executor = CreateExecutor(RecordingCreate(parameters => created = parameters));
 
         // Act
         await executor.StartAsync(NewStartCommand(Guid.NewGuid()), CancellationToken.None);
 
         // Assert
-        Assert.Contains("EXECUTION_DB_CONNECTION_STRING=Host=postgres;Username=r", created!.Env);
-        Assert.Contains("EXECUTION_DB_URL=postgresql://r:p@postgres:5432/CAWSS", created.Env);
-        Assert.Equal("cawss-execution-db", created.HostConfig.NetworkMode);
+        Assert.Null(created!.Env);
+        Assert.Null(created.HostConfig.NetworkMode);
     }
 
-    [Fact]
-    public async Task StartAsync_NoWorkloadNetwork_UsesDockersDefault()
+    /// <summary>R.2: by default a workload's disk I/O yields to the platform's own containers (weight 500).</summary>
+    [Theory]
+    [InlineData(null, (ushort)100)]
+    [InlineData((ushort)300, (ushort)300)]
+    public async Task StartAsync_BlkioWeight_GivesTheContainerThatWeight(ushort? configuredWeight, ushort expectedWeight)
     {
         // Arrange
         CreateContainerParameters? created = null;
-        var containers = new FakeContainerOperations
-        {
-            OnCreate = parameters =>
-            {
-                created = parameters;
-                return new CreateContainerResponse { ID = ContainerId };
-            },
-        };
-        var executor = CreateExecutor(containers);
+        var executor = CreateExecutor(RecordingCreate(parameters => created = parameters), blkioWeight: configuredWeight);
 
         // Act
         await executor.StartAsync(NewStartCommand(Guid.NewGuid()), CancellationToken.None);
 
         // Assert
-        Assert.Null(created!.HostConfig.NetworkMode);
+        Assert.Equal(expectedWeight, created!.HostConfig.BlkioWeight);
     }
 
-    /// <summary>The connection string is only injected into the container, never returned.</summary>
+    /// <summary>E.g. a kernel without Block I/O weight support: Docker discards the weight but runs the container.</summary>
     [Fact]
-    public async Task StartAsync_Workload_ProvisionsItsExecutionDatabaseOnce()
+    public async Task StartAsync_DockerReturnsWarnings_LogsThemAndStillStarts()
     {
         // Arrange
-        var workloadId = Guid.NewGuid();
-        var provisioner = new FakeExecutionDatabaseProvisioner
-        {
-            OnProvision = _ => new ExecutionDatabaseHandle("Host=127.0.0.1;Password=super-secret"),
-        };
-        var executor = CreateExecutor(new FakeContainerOperations(), provisioner);
+        const string warning = "Your kernel does not support Block I/O weight or the cgroup is not mounted. Weight discarded.";
+        var containers = new FakeContainerOperations { OnCreate = _ => new CreateContainerResponse { ID = ContainerId, Warnings = [warning] } };
+        var logger = new CapturingLogger<DockerWorkloadExecutor>();
+        var executor = CreateExecutor(containers, logger: logger);
+        var events = RecordEvents(executor);
 
         // Act
-        var handle = await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
+        await executor.StartAsync(NewStartCommand(Guid.NewGuid()), CancellationToken.None);
 
         // Assert
-        Assert.Equal([workloadId], provisioner.ProvisionedWorkloadIds);
-        Assert.DoesNotContain("super-secret", handle.ContainerId);
+        Assert.Contains(logger.Entries, entry => entry.Level == LogLevel.Warning && entry.Message.Contains(warning));
+        Assert.Equal(StatusCode.Running, Assert.Single(events).StatusCode);
     }
 
     /// <summary>P.1: StatusChanged is raised synchronously as part of the call.</summary>
@@ -429,35 +412,6 @@ public class DockerWorkloadExecutorTests
         Assert.Contains("137", Assert.Single(events, statusChangedEvent => statusChangedEvent.StatusCode == StatusCode.Failed).StatusText);
     }
 
-    /// <summary>The public constructor wires a real ExecutionDatabaseProvisioner. Pointed at a refused
-    /// loopback port, the start ends as Failed rather than throwing.</summary>
-    [Fact]
-    public async Task StartAsync_PublicConstructorAndUnreachableDatabase_ReportsFailed()
-    {
-        // Arrange
-        var refusedPort = LoopbackWebSocketServer.GetFreeLoopbackPort();
-        var executor = new DockerWorkloadExecutor(
-            new FakeContainerOperations(),
-            new FakeImageOperations(),
-            new FakeVolumeOperations(),
-            Options.Create(new DockerWorkloadExecutorOptions()),
-            Options.Create(new ExecutionDatabaseProvisionerOptions
-            {
-                SystemDatabaseConnectionString =
-                    $"Host=127.0.0.1;Port={refusedPort};Database=CAWSS;Username=postgres;Password=x;Timeout=2",
-            }),
-            new HostBootTime(),
-            NullLogger<DockerWorkloadExecutor>.Instance);
-        var events = RecordEvents(executor);
-
-        // Act
-        var handle = await executor.StartAsync(NewStartCommand(Guid.NewGuid()), CancellationToken.None);
-
-        // Assert
-        Assert.Contains(events, statusChangedEvent => statusChangedEvent.StatusCode == StatusCode.Failed);
-        Assert.Equal(string.Empty, handle.ContainerId);
-    }
-
     /// <summary>US 4.7: the output volume is named after the workload and labelled with its id.</summary>
     [Fact]
     public async Task StartAsync_Workload_CreatesItsLabelledOutputVolume()
@@ -636,14 +590,13 @@ public class DockerWorkloadExecutorTests
 
     /// <summary>After a restart the container is only known to Docker, by its label.</summary>
     [Fact]
-    public async Task StartAsync_ContainerFromBeforeARestart_ReturnsItWithoutCreatingOrProvisioning()
+    public async Task StartAsync_ContainerFromBeforeARestart_ReturnsItWithoutCreatingAnother()
     {
         // Arrange
         var workloadId = Guid.NewGuid();
         var containers = new FakeContainerOperations();
         containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = RunningState });
-        var provisioner = new FakeExecutionDatabaseProvisioner();
-        var executor = CreateExecutor(containers, provisioner);
+        var executor = CreateExecutor(containers);
 
         // Act
         var handle = await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
@@ -651,7 +604,6 @@ public class DockerWorkloadExecutorTests
         // Assert
         Assert.Equal(ContainerId, handle.ContainerId);
         Assert.Equal(0, containers.CreateCount);
-        Assert.Empty(provisioner.ProvisionedWorkloadIds);
     }
 
     /// <summary>US 4.7: an adopted container already has the output volume it was created with.</summary>
@@ -1283,14 +1235,14 @@ public class DockerWorkloadExecutorTests
         Assert.Equal(ContainerId, unpausedContainerId);
     }
 
-    /// <summary>R.1: the Execution Database is provisioned once at start, never by pause or resume.</summary>
+    /// <summary>R.1: the output volume is created once at start, never by pause or resume.</summary>
     [Fact]
-    public async Task ResumeAsync_AfterSeveralPauses_NeverProvisionsTheDatabaseAgain()
+    public async Task ResumeAsync_AfterSeveralPauses_NeverCreatesTheOutputVolumeAgain()
     {
         // Arrange
-        var provisioner = new FakeExecutionDatabaseProvisioner { OnProvision = _ => new ExecutionDatabaseHandle("Host=127.0.0.1") };
+        var volumes = new FakeVolumeOperations();
         var containers = new FakeContainerOperations { OnCreate = _ => new CreateContainerResponse { ID = ContainerId } };
-        var executor = CreateExecutor(containers, provisioner);
+        var executor = CreateExecutor(containers, volumes: volumes);
         var workloadId = Guid.NewGuid();
         await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
         await executor.PauseAsync(workloadId, CancellationToken.None);
@@ -1301,7 +1253,7 @@ public class DockerWorkloadExecutorTests
         await executor.ResumeAsync(workloadId, CancellationToken.None);
 
         // Assert
-        Assert.Equal([workloadId], provisioner.ProvisionedWorkloadIds);
+        Assert.Single(volumes.Creates);
     }
 
     [Fact]
@@ -1383,25 +1335,24 @@ public class DockerWorkloadExecutorTests
     }
 
     private static DockerWorkloadExecutor CreateExecutor(
-        FakeContainerOperations containers, FakeExecutionDatabaseProvisioner? provisioner = null,
-        string? workloadNetwork = null, int stopGraceSeconds = 10, FakeImageOperations? images = null,
+        FakeContainerOperations containers, int stopGraceSeconds = 10, FakeImageOperations? images = null,
         string? registryUrl = null, string? registryUsername = null, string? registryPassword = null,
-        FakeVolumeOperations? volumes = null, int killedExitReportDelaySeconds = 0) =>
+        FakeVolumeOperations? volumes = null, ushort? blkioWeight = null, ILogger<DockerWorkloadExecutor>? logger = null,
+        int killedExitReportDelaySeconds = 0) =>
         new(containers,
             images ?? new FakeImageOperations(),
             volumes ?? new FakeVolumeOperations(),
             Options.Create(new DockerWorkloadExecutorOptions
             {
-                WorkloadNetwork = workloadNetwork,
                 StopGraceSeconds = stopGraceSeconds,
                 KilledExitReportDelaySeconds = killedExitReportDelaySeconds,
+                BlkioWeight = blkioWeight ?? new DockerWorkloadExecutorOptions().BlkioWeight,
                 RegistryUrl = registryUrl,
                 RegistryUsername = registryUsername,
                 RegistryPassword = registryPassword,
             }),
-            NullLogger<DockerWorkloadExecutor>.Instance,
-            provisioner ?? new FakeExecutionDatabaseProvisioner(),
-            new HostBootTime(() => [$"btime {HostBootUtc.ToUnixTimeSeconds()}"]));
+            new HostBootTime(() => [$"btime {HostBootUtc.ToUnixTimeSeconds()}"]),
+            logger ?? NullLogger<DockerWorkloadExecutor>.Instance);
 
     private static ContainerState ExitedContainer(long exitCode, DateTimeOffset startedAtUtc, bool oomKilled = false) => new()
     {

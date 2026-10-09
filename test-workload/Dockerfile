@@ -1,7 +1,6 @@
 FROM python:3.12-slim
 
 WORKDIR /app
-RUN pip install --no-cache-dir psycopg2-binary
 COPY run.py .
 
 # Defaults: ~2 minutes total. Override per test run with -e TOTAL_STEPS=... -e STEP_SECONDS=...
