@@ -61,16 +61,16 @@ public sealed class DiskSpaceGuard
             {
                 return _availableBytes(_options.VolumesPath);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
             {
                 if (attempt == attempts)
                 {
-                    _logger.LogError(ex, "Could not read the free disk space at {VolumesPath} in {Attempts} attempts; refusing the start",
+                    _logger.LogError(exception, "Could not read the free disk space at {VolumesPath} in {Attempts} attempts; refusing the start",
                         _options.VolumesPath, attempts);
                     return null;
                 }
 
-                _logger.LogWarning(ex, "Could not read the free disk space at {VolumesPath} (attempt {Attempt} of {Attempts})",
+                _logger.LogWarning(exception, "Could not read the free disk space at {VolumesPath} (attempt {Attempt} of {Attempts})",
                     _options.VolumesPath, attempt, attempts);
             }
 

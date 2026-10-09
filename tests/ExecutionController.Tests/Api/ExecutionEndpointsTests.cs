@@ -24,6 +24,7 @@ public sealed class ExecutionEndpointsTests : IAsyncDisposable
     private const string Secret = "test-shared-secret";
     private const string StartPath = "/api/execution/start";
     private const string AdoptOnlyStartPath = StartPath + "?adoptOnly=true";
+    private const long OneGigabyte = 1024L * 1024 * 1024;
 
     private readonly WebApplication _app;
     private readonly HttpClient _client;
@@ -128,15 +129,16 @@ public sealed class ExecutionEndpointsTests : IAsyncDisposable
     public async Task Start_TooLittleFreeDiskSpace_Returns507WithoutStarting()
     {
         // Arrange
+        const string expectedDetail = "1.0 GB is free";
         UseSecret(Secret);
-        _readFreeDiskBytes = () => 1024L * 1024 * 1024;
+        _readFreeDiskBytes = () => OneGigabyte;
 
         // Act
         var response = await _client.PostAsJsonAsync(StartPath, NewStartCommand(Guid.NewGuid()));
 
         // Assert
         Assert.Equal(HttpStatusCode.InsufficientStorage, response.StatusCode);
-        Assert.Contains("1.0 GB is free", (await response.Content.ReadFromJsonAsync<ProblemDetailsBody>())!.Detail);
+        Assert.Contains(expectedDetail, (await response.Content.ReadFromJsonAsync<ProblemDetailsBody>())!.Detail);
         Assert.Empty(_executor.StartCalls);
     }
 
@@ -145,6 +147,7 @@ public sealed class ExecutionEndpointsTests : IAsyncDisposable
     public async Task Start_FreeDiskSpaceUnreadable_Returns503WithoutStarting()
     {
         // Arrange
+        const string expectedTitle = "Disk space unknown";
         UseSecret(Secret);
         _readFreeDiskBytes = () => throw new DriveNotFoundException("no such path");
 
@@ -153,7 +156,7 @@ public sealed class ExecutionEndpointsTests : IAsyncDisposable
 
         // Assert
         Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
-        Assert.Equal("Disk space unknown", (await response.Content.ReadFromJsonAsync<ProblemDetailsBody>())!.Title);
+        Assert.Equal(expectedTitle, (await response.Content.ReadFromJsonAsync<ProblemDetailsBody>())!.Title);
         Assert.Empty(_executor.StartCalls);
     }
 
@@ -179,7 +182,7 @@ public sealed class ExecutionEndpointsTests : IAsyncDisposable
     {
         // Arrange
         UseSecret(Secret);
-        _readFreeDiskBytes = () => 1024L * 1024 * 1024;
+        _readFreeDiskBytes = () => OneGigabyte;
         var workloadId = Guid.NewGuid();
 
         // Act

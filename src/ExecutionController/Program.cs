@@ -22,24 +22,24 @@ builder.Services.Configure<WebSocketTransportOptions>(o =>
     configuration.GetSection(WebSocketTransportOptions.SectionName).Bind(o);
 });
 
-builder.Services.Configure<DockerWorkloadExecutorOptions>(o =>
+builder.Services.Configure<DockerWorkloadExecutorOptions>(options =>
 {
-    configuration.GetSection(DockerWorkloadExecutorOptions.SectionName).Bind(o);
+    configuration.GetSection(DockerWorkloadExecutorOptions.SectionName).Bind(options);
     // Optional: lets workload images be pulled from the system registry. Unset = anonymous pulls only.
-    o.RegistryUrl = configuration["DOCKER_REGISTRY_PUBLIC_URL"] ?? o.RegistryUrl;
-    o.RegistryUsername = configuration["DOCKER_REGISTRY_API_USERNAME"] ?? o.RegistryUsername;
-    o.RegistryPassword = configuration["DOCKER_REGISTRY_API_PASSWORD"] ?? o.RegistryPassword;
+    options.RegistryUrl = configuration["DOCKER_REGISTRY_PUBLIC_URL"] ?? options.RegistryUrl;
+    options.RegistryUsername = configuration["DOCKER_REGISTRY_API_USERNAME"] ?? options.RegistryUsername;
+    options.RegistryPassword = configuration["DOCKER_REGISTRY_API_PASSWORD"] ?? options.RegistryPassword;
 });
 
 // Docker accepts 10-1000, or 0 for its default; anything else would fail every container create.
 builder.Services.AddOptions<DockerWorkloadExecutorOptions>()
-    .Validate(o => o.BlkioWeight is 0 or (>= 10 and <= 1000), "DockerWorkloadExecutor:BlkioWeight must be 0 or 10-1000")
+    .Validate(options => options.BlkioWeight is 0 or (>= 10 and <= 1000), "DockerWorkloadExecutor:BlkioWeight must be 0 or 10-1000")
     .ValidateOnStart();
 
-builder.Services.Configure<DiskSpaceGuardOptions>(o =>
+builder.Services.Configure<DiskSpaceGuardOptions>(options =>
 {
-    configuration.GetSection(DiskSpaceGuardOptions.SectionName).Bind(o);
-    o.VolumesPath = configuration["DOCKER_VOLUMES_PATH"] ?? o.VolumesPath;
+    configuration.GetSection(DiskSpaceGuardOptions.SectionName).Bind(options);
+    options.VolumesPath = configuration["DOCKER_VOLUMES_PATH"] ?? options.VolumesPath;
 });
 builder.Services.AddSingleton<DiskSpaceGuard>();
 

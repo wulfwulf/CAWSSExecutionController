@@ -75,7 +75,7 @@ public class DiskSpaceGuardTests
         Assert.Null(refusal);
     }
 
-    /// <summary>The architects want no start unless there is known to be space.</summary>
+    /// <summary>No start unless there is known to be space.</summary>
     [Fact]
     public async Task CheckAsync_ReadKeepsFailing_RefusesBecauseTheFreeSpaceIsUnknown()
     {

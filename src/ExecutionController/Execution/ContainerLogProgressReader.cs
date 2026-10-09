@@ -9,26 +9,26 @@ public sealed class ContainerLogProgressReader(
     IContainerOperations containers,
     ILogger<ContainerLogProgressReader> logger) : IWorkloadProgressReader
 {
-    public async Task<decimal?> ReadProgressPercentAsync(Guid workloadId, CancellationToken ct)
+    public async Task<decimal?> ReadProgressPercentAsync(Guid workloadId, CancellationToken cancellationToken)
     {
         try
         {
-            var containerId = await containers.FindNewestWorkloadContainerIdAsync(workloadId, ct);
+            var containerId = await containers.FindNewestWorkloadContainerIdAsync(workloadId, cancellationToken);
             if (containerId is null)
             {
                 return null;
             }
 
             using var logs = await containers.GetContainerLogsAsync(
-                containerId, tty: false, new ContainerLogsParameters { ShowStdout = true }, ct);
+                containerId, tty: false, new ContainerLogsParameters { ShowStdout = true }, cancellationToken);
             using var scanner = new ProgressLineScanner();
-            await logs.CopyOutputToAsync(Stream.Null, scanner, Stream.Null, ct);
+            await logs.CopyOutputToAsync(Stream.Null, scanner, Stream.Null, cancellationToken);
             scanner.Flush();
             return scanner.LatestPercent;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            logger.LogWarning(ex, "Could not read progress for workload {WorkloadId}", workloadId);
+            logger.LogWarning(exception, "Could not read progress for workload {WorkloadId}", workloadId);
             return null;
         }
     }

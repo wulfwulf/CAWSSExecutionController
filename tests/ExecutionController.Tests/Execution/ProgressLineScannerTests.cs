@@ -75,7 +75,7 @@ public class ProgressLineScannerTests
     }
 
     [Fact]
-    public void Stream_IsWriteOnly()
+    public void Capabilities_NewScanner_AreWriteOnly()
     {
         // Arrange
         using var scanner = new ProgressLineScanner();
@@ -85,13 +85,37 @@ public class ProgressLineScannerTests
 
         // Assert
         Assert.Equal((false, false, true), capabilities);
-        Assert.Throws<NotSupportedException>(() => scanner.Length);
-        Assert.Throws<NotSupportedException>(() => scanner.Position);
-        Assert.Throws<NotSupportedException>(() => scanner.Position = 0);
-        Assert.Throws<NotSupportedException>(() => scanner.Read(new byte[1], 0, 1));
-        Assert.Throws<NotSupportedException>(() => scanner.Seek(0, SeekOrigin.Begin));
-        Assert.Throws<NotSupportedException>(() => scanner.SetLength(0));
     }
+
+    [Theory]
+    [InlineData(nameof(Stream.Length))]
+    [InlineData("get_" + nameof(Stream.Position))]
+    [InlineData("set_" + nameof(Stream.Position))]
+    [InlineData(nameof(Stream.Read))]
+    [InlineData(nameof(Stream.Seek))]
+    [InlineData(nameof(Stream.SetLength))]
+    public void UnsupportedMember_WriteOnlyScanner_ThrowsNotSupported(string member)
+    {
+        // Arrange
+        using var scanner = new ProgressLineScanner();
+        var callMember = UnsupportedMembers[member];
+
+        // Act
+        var exception = Record.Exception(() => callMember(scanner));
+
+        // Assert
+        Assert.IsType<NotSupportedException>(exception);
+    }
+
+    private static readonly Dictionary<string, Action<ProgressLineScanner>> UnsupportedMembers = new()
+    {
+        [nameof(Stream.Length)] = scanner => _ = scanner.Length,
+        ["get_" + nameof(Stream.Position)] = scanner => _ = scanner.Position,
+        ["set_" + nameof(Stream.Position)] = scanner => scanner.Position = 0,
+        [nameof(Stream.Read)] = scanner => _ = scanner.Read(new byte[1], 0, 1),
+        [nameof(Stream.Seek)] = scanner => scanner.Seek(0, SeekOrigin.Begin),
+        [nameof(Stream.SetLength)] = scanner => scanner.SetLength(0),
+    };
 
     private static void WriteAndFlush(ProgressLineScanner scanner, string log)
     {
