@@ -96,11 +96,11 @@ public sealed class ExecutionWindowScheduler : BackgroundService
         return Task.CompletedTask;
     }
 
-    private async Task RunLoopAsync(Guid workloadId, IReadOnlyList<ExecutionWindow> mergedWindows, CancellationToken ct)
+    private async Task RunLoopAsync(Guid workloadId, IReadOnlyList<ExecutionWindow> mergedWindows, CancellationToken cancellationToken)
     {
         try
         {
-            while (!ct.IsCancellationRequested)
+            while (!cancellationToken.IsCancellationRequested)
             {
                 if (!_statusByWorkload.TryGetValue(workloadId, out var status) ||
                     (status != StatusCode.Running && status != StatusCode.Paused))
@@ -109,12 +109,12 @@ public sealed class ExecutionWindowScheduler : BackgroundService
                 }
 
                 var (shouldBeRunning, nextBoundaryUtc) = Evaluate(_timeProvider.GetUtcNow(), mergedWindows);
-                var converged = await ConvergeAsync(workloadId, shouldBeRunning, ct);
+                var converged = await ConvergeAsync(workloadId, shouldBeRunning, cancellationToken);
 
                 if (converged && nextBoundaryUtc is null)
                 {
                     // Past every window: keep reporting progress until it ends.
-                    await ReportOverrunAsync(workloadId, ct);
+                    await ReportOverrunAsync(workloadId, cancellationToken);
                     return;
                 }
 
@@ -123,7 +123,7 @@ public sealed class ExecutionWindowScheduler : BackgroundService
                 var delay = wakeUpUtc - _timeProvider.GetUtcNow();
                 if (delay > TimeSpan.Zero)
                 {
-                    await Task.Delay(delay, _timeProvider, ct);
+                    await Task.Delay(delay, _timeProvider, cancellationToken);
                 }
             }
         }
@@ -133,9 +133,9 @@ public sealed class ExecutionWindowScheduler : BackgroundService
         }
         finally
         {
-            if (_loopsByWorkload.TryRemove(workloadId, out var cts))
+            if (_loopsByWorkload.TryRemove(workloadId, out var cancellationTokenSource))
             {
-                cts.Dispose();
+                cancellationTokenSource.Dispose();
             }
         }
     }
@@ -171,7 +171,7 @@ public sealed class ExecutionWindowScheduler : BackgroundService
     /// <summary>Pauses or resumes the workload until it is in the state its windows ask for, at most
     /// TransitionAttempts times.</summary>
     /// <returns>Whether it is in that state, or no longer active.</returns>
-    private async Task<bool> ConvergeAsync(Guid workloadId, bool shouldBeRunning, CancellationToken ct)
+    private async Task<bool> ConvergeAsync(Guid workloadId, bool shouldBeRunning, CancellationToken cancellationToken)
     {
         var retryDelay = _transitionRetryDelay;
         for (var attempt = 1; ; attempt++)
@@ -182,7 +182,7 @@ public sealed class ExecutionWindowScheduler : BackgroundService
                 return true;
             }
 
-            if (await TryTransitionAsync(workloadId, status, shouldBeRunning, attempt, ct))
+            if (await TryTransitionAsync(workloadId, status, shouldBeRunning, attempt, cancellationToken))
             {
                 return true;
             }
@@ -192,22 +192,22 @@ public sealed class ExecutionWindowScheduler : BackgroundService
                 return false;
             }
 
-            await Task.Delay(retryDelay, _timeProvider, ct);
+            await Task.Delay(retryDelay, _timeProvider, cancellationToken);
             retryDelay *= 2;
         }
     }
 
-    private async Task<bool> TryTransitionAsync(Guid workloadId, string status, bool shouldBeRunning, int attempt, CancellationToken ct)
+    private async Task<bool> TryTransitionAsync(Guid workloadId, string status, bool shouldBeRunning, int attempt, CancellationToken cancellationToken)
     {
         try
         {
             if (shouldBeRunning)
             {
-                await _executor.ResumeAsync(workloadId, ct);
+                await _executor.ResumeAsync(workloadId, cancellationToken);
             }
             else
             {
-                await _executor.PauseAsync(workloadId, ct);
+                await _executor.PauseAsync(workloadId, cancellationToken);
             }
 
             // Updated optimistically so the next iteration sees it; the compare-and-swap keeps a
@@ -215,10 +215,10 @@ public sealed class ExecutionWindowScheduler : BackgroundService
             _statusByWorkload.TryUpdate(workloadId, shouldBeRunning ? StatusCode.Running : StatusCode.Paused, status);
             return true;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            var message = $"{(shouldBeRunning ? "Resuming" : "Pausing")} the container failed (attempt {attempt} of {_transitionAttempts}); it is retried: {ex.Message}";
-            _logger.LogWarning(ex, "Workload {WorkloadId}: {Message}", workloadId, message);
+            var message = $"{(shouldBeRunning ? "Resuming" : "Pausing")} the container failed (attempt {attempt} of {_transitionAttempts}); it is retried: {exception.Message}";
+            _logger.LogWarning(exception, "Workload {WorkloadId}: {Message}", workloadId, message);
             await WriteLogAsync(workloadId, message);
             return false;
         }
@@ -232,10 +232,10 @@ public sealed class ExecutionWindowScheduler : BackgroundService
                 new LogEntry(workloadId.ToString(), _timeProvider.GetUtcNow(), LogSeverity.Warning, "execution-controller", message),
                 CancellationToken.None);
         }
-        catch (Exception ex)
+        catch (Exception exception)
         {
             // R.2: a CouchDB failure must not stop the retries.
-            _logger.LogWarning(ex, "Failed to write a log entry for workload {WorkloadId}", workloadId);
+            _logger.LogWarning(exception, "Failed to write a log entry for workload {WorkloadId}", workloadId);
         }
     }
 

@@ -31,7 +31,7 @@ public sealed class FakeWorkloadExecutor : IWorkloadExecutor
 
     public event EventHandler<StatusChangedEvent>? StatusChanged;
 
-    public Task<ExecutionHandle> StartAsync(StartCommand command, CancellationToken ct)
+    public Task<ExecutionHandle> StartAsync(StartCommand command, CancellationToken cancellationToken)
     {
         StartCalls.Add(command);
         return Task.FromResult(OnStart(command));
@@ -43,21 +43,21 @@ public sealed class FakeWorkloadExecutor : IWorkloadExecutor
         return Task.FromResult(OnStart(command));
     }
 
-    public Task PauseAsync(Guid workloadId, CancellationToken ct)
+    public Task PauseAsync(Guid workloadId, CancellationToken cancellationToken)
     {
         PauseCalls.Add(workloadId);
         OnPause?.Invoke(workloadId);
         return FailingPauseCount-- > 0 ? throw new InvalidOperationException("simulated pause failure") : Task.CompletedTask;
     }
 
-    public Task ResumeAsync(Guid workloadId, CancellationToken ct)
+    public Task ResumeAsync(Guid workloadId, CancellationToken cancellationToken)
     {
         ResumeCalls.Add(workloadId);
         OnResume?.Invoke(workloadId);
         return FailingResumeCount-- > 0 ? throw new InvalidOperationException("simulated resume failure") : Task.CompletedTask;
     }
 
-    public Task StopAsync(Guid workloadId, CancellationToken ct)
+    public Task StopAsync(Guid workloadId, CancellationToken cancellationToken)
     {
         StopCalls.Add(workloadId);
         return Task.CompletedTask;

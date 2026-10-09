@@ -11,7 +11,7 @@ public sealed class FakeLogRepository : ILogRepository
     /// <summary>When set, WriteAsync throws it instead of storing the entry.</summary>
     public Exception? Failure { get; set; }
 
-    public Task WriteAsync(LogEntry entry, CancellationToken ct)
+    public Task WriteAsync(LogEntry entry, CancellationToken cancellationToken)
     {
         if (Failure is not null)
         {

@@ -118,12 +118,12 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         }
     }
 
-    private async Task<ExecutionHandle> CreateAndStartAsync(StartCommand command, CancellationToken ct)
+    private async Task<ExecutionHandle> CreateAndStartAsync(StartCommand command, CancellationToken cancellationToken)
     {
         try
         {
-            var pullError = await TryPullImageAsync(command.DockerImage, ct);
-            var executionDatabase = await _executionDatabaseProvisioner.ProvisionAsync(command.WorkloadId, ct);
+            var pullError = await TryPullImageAsync(command.DockerImage, cancellationToken);
+            var executionDatabase = await _executionDatabaseProvisioner.ProvisionAsync(command.WorkloadId, cancellationToken);
 
             CreateContainerResponse response;
             try
@@ -141,7 +141,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
                         // null = Docker's default bridge
                         NetworkMode = string.IsNullOrWhiteSpace(_options.WorkloadNetwork) ? null : _options.WorkloadNetwork,
                     },
-                }, ct);
+                }, cancellationToken);
             }
             catch (DockerImageNotFoundException) when (pullError is not null)
             {
@@ -151,7 +151,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
 
             _containerIdsByWorkload[command.WorkloadId] = response.ID;
 
-            var started = await _containers.StartContainerAsync(response.ID, new ContainerStartParameters(), ct);
+            var started = await _containers.StartContainerAsync(response.ID, new ContainerStartParameters(), cancellationToken);
             if (!started)
             {
                 throw new InvalidOperationException($"Docker refused to start container {response.ID}");
@@ -161,10 +161,10 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
             WatchForExit(command.WorkloadId, response.ID);
             return new ExecutionHandle(command.WorkloadId, response.ID);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            _logger.LogError(ex, "StartAsync failed for workload {WorkloadId}", command.WorkloadId);
-            Raise(command.WorkloadId, StatusCode.Failed, $"Start failed: {ex.Message}");
+            _logger.LogError(exception, "StartAsync failed for workload {WorkloadId}", command.WorkloadId);
+            Raise(command.WorkloadId, StatusCode.Failed, $"Start failed: {exception.Message}");
             return new ExecutionHandle(command.WorkloadId, string.Empty);
         }
     }
@@ -243,7 +243,6 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
     /// shutdown or <c>docker kill</c>; or last started before the host's current boot, so a shutdown or
     /// crash came between its start and now. An out-of-memory kill is the workload's own failure.
     /// </summary>
-
     internal static bool WasInterrupted(ContainerState state, DateTimeOffset? hostBootTimeUtc) =>
         !state.OOMKilled
         && (state.ExitCode is KilledBySigkillExitCode or KilledBySigtermExitCode
@@ -263,14 +262,14 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
             Raise(workloadId, StatusCode.Running, statusText);
             WatchForExit(workloadId, containerId);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            _logger.LogError(ex, "Starting the existing container failed for workload {WorkloadId}", workloadId);
-            RaiseTerminalOnce(workloadId, StatusCode.Failed, $"Start failed: {ex.Message}");
+            _logger.LogError(exception, "Starting the existing container failed for workload {WorkloadId}", workloadId);
+            RaiseTerminalOnce(workloadId, StatusCode.Failed, $"Start failed: {exception.Message}");
         }
     }
 
-    /// <summary>Docker's FinishedAt, or null when it's unset or unreadable.</summary>
+    /// <summary>A Docker timestamp, or null when it's unset or unreadable.</summary>
     private static DateTimeOffset? ParseDockerTimestamp(string? value) =>
         DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var timestamp) && timestamp.Year > 1
             ? timestamp
@@ -348,13 +347,13 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
             Error ??= value.Error?.Message ?? (string.IsNullOrEmpty(value.ErrorMessage) ? null : value.ErrorMessage);
     }
 
-    public Task PauseAsync(Guid workloadId, CancellationToken ct) =>
+    public Task PauseAsync(Guid workloadId, CancellationToken cancellationToken) =>
         TransitionAsync(workloadId, PausedDockerState, StatusCode.Paused, "Container paused",
-            containerId => _containers.PauseContainerAsync(containerId, ct));
+            containerId => _containers.PauseContainerAsync(containerId, cancellationToken));
 
-    public Task ResumeAsync(Guid workloadId, CancellationToken ct) =>
+    public Task ResumeAsync(Guid workloadId, CancellationToken cancellationToken) =>
         TransitionAsync(workloadId, RunningDockerState, StatusCode.Running, "Container resumed",
-            containerId => _containers.UnpauseContainerAsync(containerId, ct));
+            containerId => _containers.UnpauseContainerAsync(containerId, cancellationToken));
 
     /// <summary>
     /// Pauses or resumes the workload's container and reports its new status. A Docker failure is thrown
@@ -380,7 +379,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
             RaiseTerminalOnce(workloadId, StatusCode.Failed, MissingContainerStatusText);
             return;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
             if ((await _containers.InspectContainerAsync(containerId, CancellationToken.None)).State?.Status != dockerState)
             {
@@ -407,14 +406,14 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         return containerId;
     }
 
-    public Task StopAsync(Guid workloadId, CancellationToken ct) =>
+    public Task StopAsync(Guid workloadId, CancellationToken cancellationToken) =>
         RunIsolated(workloadId, async containerId =>
         {
             // Sends SIGTERM, then SIGKILL after the grace period.
             await _containers.StopContainerAsync(containerId, new ContainerStopParameters
             {
                 WaitBeforeKillSeconds = (uint)_options.StopGraceSeconds,
-            }, ct);
+            }, cancellationToken);
             RaiseTerminalOnce(workloadId, StatusCode.Completed, "Container stopped");
         });
 
@@ -451,10 +450,10 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
                 RaiseTerminalOnce(workloadId, StatusCode.Failed, $"Container exited with code {result.StatusCode}");
             }
         }
-        catch (Exception ex)
+        catch (Exception exception)
         {
             // A failed wait call says nothing about the workload's outcome, so it is only logged.
-            _logger.LogWarning(ex, "Could not watch container {ContainerId} for workload {WorkloadId} to exit", containerId, workloadId);
+            _logger.LogWarning(exception, "Could not watch container {ContainerId} for workload {WorkloadId} to exit", containerId, workloadId);
         }
         finally
         {
@@ -484,10 +483,10 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
                 ?? throw new InvalidOperationException($"No container for workload {workloadId}");
             await operation(containerId);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            _logger.LogError(ex, "Operation failed for workload {WorkloadId}", workloadId);
-            RaiseTerminalOnce(workloadId, StatusCode.Failed, ex.Message);
+            _logger.LogError(exception, "Operation failed for workload {WorkloadId}", workloadId);
+            RaiseTerminalOnce(workloadId, StatusCode.Failed, exception.Message);
         }
     }
 

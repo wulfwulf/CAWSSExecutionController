@@ -497,12 +497,13 @@ public sealed class ExecutionWindowSchedulerTests
     {
         // Arrange
         var sut = CreateSut();
+        var windowStartUtc = Epoch.AddSeconds(20);
         sut.Executor.FailingPauseCount = AlwaysFailing;
-        sut.Scheduler.Register(Guid.NewGuid(), [new ExecutionWindow(Epoch.AddSeconds(20), Epoch.AddHours(2))]);
+        sut.Scheduler.Register(Guid.NewGuid(), [new ExecutionWindow(windowStartUtc, Epoch.AddHours(2))]);
         await FailFirstSeriesOfAttemptsAsync(sut.Clock);
 
         // Act
-        await AdvanceAsync(sut.Clock, TimeSpan.FromSeconds(5));
+        await AdvanceAsync(sut.Clock, windowStartUtc - sut.Clock.GetUtcNow());
 
         // Assert
         Assert.Equal(TransitionAttempts, sut.Executor.PauseCalls.Count);

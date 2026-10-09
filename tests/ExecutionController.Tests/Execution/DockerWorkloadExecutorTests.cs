@@ -22,14 +22,20 @@ public class DockerWorkloadExecutorTests
     private const string RunningState = "running";
     private const string PausedState = "paused";
     private const string ExitedState = "exited";
+    private const string CreatedState = "created";
+    private const string DeadState = "dead";
+    private const string RestartingState = "restarting";
+    private const string DaemonUnreachable = "daemon unreachable";
     private const string WorkloadIdLabel = DockerWorkloadExecutor.WorkloadIdLabel;
     private const string MissingContainerStatusText = DockerWorkloadExecutor.MissingContainerStatusText;
     private const string RestartedStatusText = DockerWorkloadExecutor.RestartedStatusText;
     private const long KilledBySigkillExitCode = 137;
     private const long KilledBySigtermExitCode = 143;
+    private const int StartedBeforeBootHours = -3;
+    private const int StartedAfterBootHours = 1;
     private static readonly DateTimeOffset HostBootUtc = new(2026, 10, 7, 6, 0, 0, TimeSpan.Zero);
-    private static readonly DateTimeOffset StartedBeforeBootUtc = HostBootUtc.AddHours(-3);
-    private static readonly DateTimeOffset StartedAfterBootUtc = HostBootUtc.AddHours(1);
+    private static readonly DateTimeOffset StartedBeforeBootUtc = HostBootUtc.AddHours(StartedBeforeBootHours);
+    private static readonly DateTimeOffset StartedAfterBootUtc = HostBootUtc.AddHours(StartedAfterBootHours);
 
     [Fact]
     public async Task StartAsync_ConfiguredWorkloadNetwork_InjectsDatabaseConnectionAndJoinsTheNetwork()
@@ -539,13 +545,13 @@ public class DockerWorkloadExecutorTests
         var startedIds = new List<string>();
         var containers = new FakeContainerOperations
         {
-            OnStart = id =>
+            OnStart = containerId =>
             {
-                startedIds.Add(id);
+                startedIds.Add(containerId);
                 return true;
             },
         };
-        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = "created" });
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = CreatedState });
         var executor = CreateExecutor(containers);
         var events = RecordEvents(executor);
 
@@ -564,7 +570,7 @@ public class DockerWorkloadExecutorTests
     public async Task StartAsync_ContainerLookupFails_ThrowsWithoutReportingOrCreating()
     {
         // Arrange
-        var containers = new FakeContainerOperations { OnList = _ => throw new InvalidOperationException("daemon unreachable") };
+        var containers = new FakeContainerOperations { OnList = _ => throw new InvalidOperationException(DaemonUnreachable) };
         var executor = CreateExecutor(containers);
         var events = RecordEvents(executor);
 
@@ -624,10 +630,11 @@ public class DockerWorkloadExecutorTests
     public async Task AdoptAsync_ExitedContainer_ReportsWhenItFinished()
     {
         // Arrange
+        const string dockerFinishedAt = "2026-10-06T03:15:00.123456789Z";
         var finishedAt = new DateTimeOffset(2026, 10, 6, 3, 15, 0, TimeSpan.Zero);
         var workloadId = Guid.NewGuid();
         var containers = new FakeContainerOperations();
-        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = ExitedState, FinishedAt = "2026-10-06T03:15:00.123456789Z" });
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = ExitedState, FinishedAt = dockerFinishedAt });
         var executor = CreateExecutor(containers);
         var events = RecordEvents(executor);
 
@@ -641,20 +648,20 @@ public class DockerWorkloadExecutorTests
     /// <summary>The restart rule: a kill signal or a host restart interrupted the workload, unless it ran out
     /// of memory.</summary>
     [Theory]
-    [InlineData(KilledBySigkillExitCode, false, false, true)]
-    [InlineData(KilledBySigtermExitCode, false, false, true)]
-    [InlineData(0, false, true, true)]
-    [InlineData(1, false, true, true)]
-    [InlineData(255, false, true, true)]
-    [InlineData(KilledBySigkillExitCode, true, false, false)]
-    [InlineData(KilledBySigkillExitCode, true, true, false)]
-    [InlineData(0, false, false, false)]
-    [InlineData(1, false, false, false)]
-    [InlineData(255, false, false, false)]
-    public void WasInterrupted_ExitedContainer_TellsAnInterruptionFromAFinish(long exitCode, bool oomKilled, bool startedBeforeBoot, bool expected)
+    [InlineData(KilledBySigkillExitCode, false, StartedAfterBootHours, true)]
+    [InlineData(KilledBySigtermExitCode, false, StartedAfterBootHours, true)]
+    [InlineData(0, false, StartedBeforeBootHours, true)]
+    [InlineData(1, false, StartedBeforeBootHours, true)]
+    [InlineData(255, false, StartedBeforeBootHours, true)]
+    [InlineData(KilledBySigkillExitCode, true, StartedAfterBootHours, false)]
+    [InlineData(KilledBySigkillExitCode, true, StartedBeforeBootHours, false)]
+    [InlineData(0, false, StartedAfterBootHours, false)]
+    [InlineData(1, false, StartedAfterBootHours, false)]
+    [InlineData(255, false, StartedAfterBootHours, false)]
+    public void WasInterrupted_ExitedContainer_TellsAnInterruptionFromAFinish(long exitCode, bool oomKilled, int startedHoursAfterBoot, bool expected)
     {
         // Arrange
-        var state = ExitedContainer(exitCode, startedBeforeBoot ? StartedBeforeBootUtc : StartedAfterBootUtc, oomKilled);
+        var state = ExitedContainer(exitCode, HostBootUtc.AddHours(startedHoursAfterBoot), oomKilled);
 
         // Act
         var interrupted = DockerWorkloadExecutor.WasInterrupted(state, HostBootUtc);
@@ -680,15 +687,15 @@ public class DockerWorkloadExecutorTests
 
     /// <summary>R.1: the same container keeps its output volume, so a checkpointing workload resumes.</summary>
     [Theory]
-    [InlineData(KilledBySigtermExitCode, false)]
-    [InlineData(0, true)]
-    public async Task AdoptAsync_InterruptedContainer_StartsTheSameContainerAgain(long exitCode, bool startedBeforeBoot)
+    [InlineData(KilledBySigtermExitCode, StartedAfterBootHours)]
+    [InlineData(0, StartedBeforeBootHours)]
+    public async Task AdoptAsync_InterruptedContainer_StartsTheSameContainerAgain(long exitCode, int startedHoursAfterBoot)
     {
         // Arrange
         var workloadId = Guid.NewGuid();
         var startedIds = new List<string>();
         var containers = ContainersRecordingStarts(startedIds);
-        containers.AddExisting(ContainerId, workloadId, ExitedContainer(exitCode, startedBeforeBoot ? StartedBeforeBootUtc : StartedAfterBootUtc));
+        containers.AddExisting(ContainerId, workloadId, ExitedContainer(exitCode, HostBootUtc.AddHours(startedHoursAfterBoot)));
         var executor = CreateExecutor(containers);
 
         // Act
@@ -781,7 +788,7 @@ public class DockerWorkloadExecutorTests
         var startedIds = new List<string>();
         var containers = ContainersRecordingStarts(startedIds);
         var deadState = ExitedContainer(KilledBySigkillExitCode, StartedAfterBootUtc);
-        deadState.Status = "dead";
+        deadState.Status = DeadState;
         containers.AddExisting(ContainerId, workloadId, deadState);
         var executor = CreateExecutor(containers);
         var events = RecordEvents(executor);
@@ -883,7 +890,7 @@ public class DockerWorkloadExecutorTests
         // Arrange
         var workloadId = Guid.NewGuid();
         string? unpausedContainerId = null;
-        var containers = new FakeContainerOperations { OnUnpause = id => unpausedContainerId = id };
+        var containers = new FakeContainerOperations { OnUnpause = containerId => unpausedContainerId = containerId };
         containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = PausedState });
         var executor = CreateExecutor(containers);
         await executor.AdoptAsync(NewStartCommand(workloadId), CancellationToken.None);
@@ -902,7 +909,7 @@ public class DockerWorkloadExecutorTests
         // Arrange
         var workloadId = Guid.NewGuid();
         var containers = new FakeContainerOperations();
-        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = "restarting" });
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = RestartingState });
         var executor = CreateExecutor(containers);
         var events = RecordEvents(executor);
 
@@ -919,7 +926,7 @@ public class DockerWorkloadExecutorTests
         // Arrange
         var workloadId = Guid.NewGuid();
         var containers = new FakeContainerOperations { OnStart = _ => false };
-        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = "created" });
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = CreatedState });
         var executor = CreateExecutor(containers);
         var events = RecordEvents(executor);
 
@@ -937,7 +944,7 @@ public class DockerWorkloadExecutorTests
         // Arrange
         var workloadId = Guid.NewGuid();
         var stoppedIds = new List<string>();
-        var containers = new FakeContainerOperations { OnStop = (id, _) => stoppedIds.Add(id) };
+        var containers = new FakeContainerOperations { OnStop = (containerId, _) => stoppedIds.Add(containerId) };
         containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = RunningState });
         var executor = CreateExecutor(containers);
 
@@ -1101,7 +1108,7 @@ public class DockerWorkloadExecutorTests
     public async Task PauseAsync_ContainerLookupFails_Throws()
     {
         // Arrange
-        var containers = new FakeContainerOperations { OnList = _ => throw new InvalidOperationException("daemon unreachable") };
+        var containers = new FakeContainerOperations { OnList = _ => throw new InvalidOperationException(DaemonUnreachable) };
         var executor = CreateExecutor(containers);
 
         // Act
@@ -1270,9 +1277,9 @@ public class DockerWorkloadExecutorTests
     private static FakeContainerOperations ContainersRecordingStarts(List<string> startedIds) => new()
     {
         OnCreate = _ => new CreateContainerResponse { ID = ContainerId },
-        OnStart = id =>
+        OnStart = containerId =>
         {
-            startedIds.Add(id);
+            startedIds.Add(containerId);
             return true;
         },
     };

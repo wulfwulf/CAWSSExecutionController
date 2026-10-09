@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Docker.DotNet;
 using Docker.DotNet.Models;
+using ExecutionController.Execution;
 
 namespace ExecutionController.Tests.Fakes;
 
@@ -41,7 +42,7 @@ public sealed class FakeContainerOperations : IContainerOperations
     /// <summary>Adds a container that already exists in Docker, e.g. from before a restart.</summary>
     public void AddExisting(string id, Guid workloadId, ContainerState state, DateTime? created = null) =>
         Containers[id] = new FakeContainer(
-            id, new Dictionary<string, string> { ["workload-id"] = workloadId.ToString() }, state, created ?? DateTime.UtcNow);
+            id, new Dictionary<string, string> { [DockerWorkloadExecutor.WorkloadIdLabel] = workloadId.ToString() }, state, created ?? DateTime.UtcNow);
 
     public Task<CreateContainerResponse> CreateContainerAsync(CreateContainerParameters parameters, CancellationToken cancellationToken = default)
     {

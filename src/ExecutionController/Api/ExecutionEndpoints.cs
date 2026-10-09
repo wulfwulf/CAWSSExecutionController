@@ -16,7 +16,7 @@ public static class ExecutionEndpoints
         var group = app.MapGroup("/api/execution");
 
         // adoptOnly: the workload already ran, so only its existing container may be adopted, never a new one created.
-        group.MapPost("/start", async (StartCommand command, bool? adoptOnly, IWorkloadExecutor executor, ExecutionWindowScheduler scheduler, HttpRequest request, CancellationToken ct) =>
+        group.MapPost("/start", async (StartCommand command, bool? adoptOnly, IWorkloadExecutor executor, ExecutionWindowScheduler scheduler, HttpRequest request, CancellationToken cancellationToken) =>
         {
             if (!IsAuthorized(request, sharedSecret))
             {
@@ -24,8 +24,8 @@ public static class ExecutionEndpoints
             }
 
             var handle = adoptOnly == true
-                ? await executor.AdoptAsync(command, ct)
-                : await executor.StartAsync(command, ct);
+                ? await executor.AdoptAsync(command, cancellationToken)
+                : await executor.StartAsync(command, cancellationToken);
             if (!string.IsNullOrEmpty(handle.ContainerId))
             {
                 // Only registered once a container exists, so a failed start isn't resumed later.
@@ -35,34 +35,34 @@ public static class ExecutionEndpoints
             return Results.Accepted(value: handle);
         });
 
-        group.MapPost("/{workloadId:guid}/pause", async (Guid workloadId, IWorkloadExecutor executor, HttpRequest request, CancellationToken ct) =>
+        group.MapPost("/{workloadId:guid}/pause", async (Guid workloadId, IWorkloadExecutor executor, HttpRequest request, CancellationToken cancellationToken) =>
         {
             if (!IsAuthorized(request, sharedSecret))
             {
                 return Results.Unauthorized();
             }
 
-            return await TransitionAsync(() => executor.PauseAsync(workloadId, ct), "Container not paused");
+            return await TransitionAsync(() => executor.PauseAsync(workloadId, cancellationToken), "Container not paused");
         });
 
-        group.MapPost("/{workloadId:guid}/resume", async (Guid workloadId, IWorkloadExecutor executor, HttpRequest request, CancellationToken ct) =>
+        group.MapPost("/{workloadId:guid}/resume", async (Guid workloadId, IWorkloadExecutor executor, HttpRequest request, CancellationToken cancellationToken) =>
         {
             if (!IsAuthorized(request, sharedSecret))
             {
                 return Results.Unauthorized();
             }
 
-            return await TransitionAsync(() => executor.ResumeAsync(workloadId, ct), "Container not resumed");
+            return await TransitionAsync(() => executor.ResumeAsync(workloadId, cancellationToken), "Container not resumed");
         });
 
-        group.MapPost("/{workloadId:guid}/stop", async (Guid workloadId, IWorkloadExecutor executor, HttpRequest request, CancellationToken ct) =>
+        group.MapPost("/{workloadId:guid}/stop", async (Guid workloadId, IWorkloadExecutor executor, HttpRequest request, CancellationToken cancellationToken) =>
         {
             if (!IsAuthorized(request, sharedSecret))
             {
                 return Results.Unauthorized();
             }
 
-            await executor.StopAsync(workloadId, ct);
+            await executor.StopAsync(workloadId, cancellationToken);
             return Results.Accepted();
         });
     }
@@ -75,9 +75,9 @@ public static class ExecutionEndpoints
             await transition();
             return Results.Accepted();
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            return Results.Problem(ex.Message, statusCode: StatusCodes.Status503ServiceUnavailable, title: failureTitle);
+            return Results.Problem(exception.Message, statusCode: StatusCodes.Status503ServiceUnavailable, title: failureTitle);
         }
     }
 
