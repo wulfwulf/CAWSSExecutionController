@@ -952,6 +952,89 @@ public class DockerWorkloadExecutorTests
         Assert.Equal(StatusCode.Running, Assert.Single(events).StatusCode);
     }
 
+    /// <summary>R.3: after the cleanup removed its container, a Backend API that missed the final status
+    /// still gets it, with the time the workload finished.</summary>
+    [Fact]
+    public async Task AdoptAsync_CleanedUpWorkload_ReportsItsRecordedFinalStatus()
+    {
+        // Arrange
+        using var archive = new TemporaryWorkloadArchive();
+        var record = new WorkloadRecord(Guid.NewGuid(), DateTimeOffset.UtcNow.AddHours(-2), StatusCode.Completed, "Container exited on its own");
+        await archive.Archive.SaveRecordAsync(record, CancellationToken.None);
+        var executor = CreateExecutor(new FakeContainerOperations(), archive: archive.Archive);
+        var events = RecordEvents(executor);
+
+        // Act
+        await executor.AdoptAsync(NewStartCommand(record.WorkloadId), CancellationToken.None);
+
+        // Assert
+        var reported = Assert.Single(events);
+        Assert.Equal((StatusCode.Completed, record.FinishedAtUtc), (reported.StatusCode, reported.TimestampUtc));
+    }
+
+    /// <summary>R.1: a finished workload is never run again, even if the Backend API still has it scheduled.</summary>
+    [Fact]
+    public async Task StartAsync_CleanedUpWorkload_CreatesNoContainer()
+    {
+        // Arrange
+        using var archive = new TemporaryWorkloadArchive();
+        var workloadId = Guid.NewGuid();
+        await archive.Archive.SaveRecordAsync(
+            new WorkloadRecord(workloadId, DateTimeOffset.UtcNow, StatusCode.Failed, "Container exited with code 1"), CancellationToken.None);
+        var containers = new FakeContainerOperations();
+        var executor = CreateExecutor(containers, archive: archive.Archive);
+
+        // Act
+        await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(0, containers.CreateCount);
+    }
+
+    /// <summary>The delivered final status wins over the restart rule, e.g. when removing the container
+    /// failed after a kill.</summary>
+    [Fact]
+    public async Task AdoptAsync_InterruptedContainerWithARecord_ReportsTheRecordedStatusWithoutStartingIt()
+    {
+        // Arrange
+        using var archive = new TemporaryWorkloadArchive();
+        var workloadId = Guid.NewGuid();
+        await archive.Archive.SaveRecordAsync(
+            new WorkloadRecord(workloadId, StartedAfterBootUtc, StatusCode.Failed, "Container exited with code 137"), CancellationToken.None);
+        var startedIds = new List<string>();
+        var containers = ContainersRecordingStarts(startedIds);
+        containers.AddExisting(ContainerId, workloadId, ExitedContainer(KilledBySigkillExitCode, StartedAfterBootUtc));
+        var executor = CreateExecutor(containers, archive: archive.Archive);
+        var events = RecordEvents(executor);
+
+        // Act
+        await executor.AdoptAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(StatusCode.Failed, Assert.Single(events).StatusCode);
+        Assert.Empty(startedIds);
+    }
+
+    /// <summary>R.3: the Backend API only adopts a workload it believes is still active, so it missed the
+    /// final status and gets it again.</summary>
+    [Fact]
+    public async Task AdoptAsync_ExitedContainerAlreadyReported_ReportsItAgain()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var containers = new FakeContainerOperations();
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = ExitedState, ExitCode = 0 });
+        var executor = CreateExecutor(containers);
+        await executor.AdoptAsync(NewStartCommand(workloadId), CancellationToken.None);
+        var events = RecordEvents(executor);
+
+        // Act
+        await executor.AdoptAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(StatusCode.Completed, Assert.Single(events).StatusCode);
+    }
+
     /// <summary>R.1: a workload that already ran is never started again from scratch on top of its data.</summary>
     [Fact]
     public async Task AdoptAsync_NoContainer_ReportsFailedWithoutCreatingOne()
@@ -1338,10 +1421,11 @@ public class DockerWorkloadExecutorTests
         FakeContainerOperations containers, int stopGraceSeconds = 10, FakeImageOperations? images = null,
         string? registryUrl = null, string? registryUsername = null, string? registryPassword = null,
         FakeVolumeOperations? volumes = null, ushort? blkioWeight = null, ILogger<DockerWorkloadExecutor>? logger = null,
-        int killedExitReportDelaySeconds = 0) =>
+        int killedExitReportDelaySeconds = 0, WorkloadArchive? archive = null) =>
         new(containers,
             images ?? new FakeImageOperations(),
             volumes ?? new FakeVolumeOperations(),
+            archive ?? EmptyArchive(),
             Options.Create(new DockerWorkloadExecutorOptions
             {
                 StopGraceSeconds = stopGraceSeconds,
@@ -1353,6 +1437,10 @@ public class DockerWorkloadExecutorTests
             }),
             new HostBootTime(() => [$"btime {HostBootUtc.ToUnixTimeSeconds()}"]),
             logger ?? NullLogger<DockerWorkloadExecutor>.Instance);
+
+    /// <summary>An archive in a directory that is never created, so it holds nothing.</summary>
+    private static WorkloadArchive EmptyArchive() =>
+        new(Options.Create(new WorkloadRetentionOptions { DataPath = Path.Combine(Path.GetTempPath(), $"empty-archive-{Guid.NewGuid()}") }));
 
     private static ContainerState ExitedContainer(long exitCode, DateTimeOffset startedAtUtc, bool oomKilled = false) => new()
     {

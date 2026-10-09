@@ -16,6 +16,7 @@ namespace ExecutionController.Transport;
 public sealed class ExecutionControllerHostedService : BackgroundService
 {
     private readonly IOptions<WebSocketTransportOptions> _options;
+    private readonly StatusDelivery _statusDelivery;
     private readonly ILogRepository _logRepository;
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger<ExecutionControllerHostedService> _logger;
@@ -24,12 +25,14 @@ public sealed class ExecutionControllerHostedService : BackgroundService
     public ExecutionControllerHostedService(
         IWorkloadExecutor executor,
         ExecutionWindowScheduler scheduler,
+        StatusDelivery statusDelivery,
         IOptions<WebSocketTransportOptions> options,
         ILogRepository logRepository,
         ILoggerFactory loggerFactory,
         ILogger<ExecutionControllerHostedService> logger)
     {
         _options = options;
+        _statusDelivery = statusDelivery;
         _logRepository = logRepository;
         _loggerFactory = loggerFactory;
         _logger = logger;
@@ -42,7 +45,7 @@ public sealed class ExecutionControllerHostedService : BackgroundService
         while (!stoppingToken.IsCancellationRequested)
         {
             await using var adapter = new WebSocketTransportAdapter(
-                _outbox.Reader, _options, _loggerFactory.CreateLogger<WebSocketTransportAdapter>());
+                _outbox.Reader, _statusDelivery, _options, _loggerFactory.CreateLogger<WebSocketTransportAdapter>());
 
             try
             {

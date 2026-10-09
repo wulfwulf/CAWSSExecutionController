@@ -214,6 +214,7 @@ public sealed class ExecutionControllerHostedServiceTests
         ILogger<ExecutionControllerHostedService>? logger = null) =>
         new(executor,
             scheduler ?? CreateScheduler(executor, new FakeWorkloadProgressReader()),
+            new StatusDelivery(),
             Options.Create(new WebSocketTransportOptions
             {
                 BackendWebSocketUrl = backendWebSocketUrl,

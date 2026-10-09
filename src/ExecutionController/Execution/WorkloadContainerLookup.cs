@@ -11,6 +11,11 @@ public static class WorkloadContainerLookup
 
     /// <summary>The workload's newest container, found by its label, or null if it has none.</summary>
     public static async Task<string?> FindNewestWorkloadContainerIdAsync(
+        this IContainerOperations containers, Guid workloadId, CancellationToken cancellationToken) =>
+        (await containers.FindWorkloadContainerIdsAsync(workloadId, cancellationToken)).FirstOrDefault();
+
+    /// <summary>All of the workload's containers, found by their label, newest first.</summary>
+    public static async Task<IReadOnlyList<string>> FindWorkloadContainerIdsAsync(
         this IContainerOperations containers, Guid workloadId, CancellationToken cancellationToken)
     {
         var workloadContainers = await containers.ListContainersAsync(new ContainersListParameters
@@ -22,6 +27,6 @@ public static class WorkloadContainerLookup
             },
         }, cancellationToken);
 
-        return workloadContainers.MaxBy(container => container.Created)?.ID;
+        return workloadContainers.OrderByDescending(container => container.Created).Select(container => container.ID).ToList();
     }
 }

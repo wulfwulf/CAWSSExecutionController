@@ -21,7 +21,13 @@ public sealed class DockerWorkloadOutputStoreTests : IDisposable
     private readonly FakeVolumeOperations _volumes = new();
     private readonly FakeContainerOperations _containers = new();
 
-    public void Dispose() => Directory.Delete(_root, recursive: true);
+    private readonly TemporaryWorkloadArchive _archive = new();
+
+    public void Dispose()
+    {
+        Directory.Delete(_root, recursive: true);
+        _archive.Dispose();
+    }
 
     [Fact]
     public async Task FindOutputAsync_NoOutputVolume_ReturnsNull()
@@ -155,7 +161,29 @@ public sealed class DockerWorkloadOutputStoreTests : IDisposable
         Assert.Equal(logs, Encoding.UTF8.GetString(destination.Written.ToArray()));
     }
 
-    private DockerWorkloadOutputStore CreateStore() => new(_volumes, _containers);
+    /// <summary>The saved log outlives the removed container.</summary>
+    [Fact]
+    public async Task FindLogsAsync_LogSaved_WritesTheSavedLog()
+    {
+        // Arrange
+        const string savedLog = "saved\n";
+        const string liveLog = "live\n";
+        const string containerId = "container";
+        var workloadId = Guid.NewGuid();
+        AddContainer(workloadId, containerId, DateTime.UtcNow, liveLog);
+        await _archive.Archive.SaveLogAsync(
+            workloadId, (destination, token) => destination.WriteAsync(Encoding.UTF8.GetBytes(savedLog), token).AsTask(), CancellationToken.None);
+        var store = CreateStore();
+        var destination = new NonSeekableStream();
+
+        // Act
+        await (await store.FindLogsAsync(workloadId, CancellationToken.None))!(destination, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(savedLog, Encoding.UTF8.GetString(destination.Written.ToArray()));
+    }
+
+    private DockerWorkloadOutputStore CreateStore() => new(_volumes, _containers, _archive.Archive);
 
     private string CreateDirectory(string relativePath) => Directory.CreateDirectory(Path.Combine(_root, relativePath)).FullName;
 

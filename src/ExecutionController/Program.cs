@@ -43,6 +43,19 @@ builder.Services.Configure<DiskSpaceGuardOptions>(options =>
 });
 builder.Services.AddSingleton<DiskSpaceGuard>();
 
+builder.Services.Configure<WorkloadRetentionOptions>(options =>
+{
+    configuration.GetSection(WorkloadRetentionOptions.SectionName).Bind(options);
+    options.DataPath = configuration["EXECUTION_CONTROLLER_DATA_PATH"] ?? options.DataPath;
+    options.RetentionDays = configuration.GetValue("OUTPUT_RETENTION_DAYS", options.RetentionDays);
+});
+builder.Services.AddOptions<WorkloadRetentionOptions>()
+    .Validate(options => options.RetentionDays >= 1, "OUTPUT_RETENTION_DAYS must be at least 1")
+    .Validate(options => options.SweepIntervalMinutes >= 1, "WorkloadRetention:SweepIntervalMinutes must be at least 1")
+    .ValidateOnStart();
+builder.Services.AddSingleton<WorkloadArchive>();
+builder.Services.AddSingleton<StatusDelivery>();
+
 builder.Services.Configure<CouchDbOptions>(o =>
 {
     o.Url = configuration["COUCHDB_URL"] ?? throw new InvalidOperationException("COUCHDB_URL is required");
@@ -75,6 +88,7 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<ExecutionWindowScheduler>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ExecutionWindowScheduler>());
 builder.Services.AddHostedService<ExecutionControllerHostedService>();
+builder.Services.AddHostedService<WorkloadCleanup>();
 
 var app = builder.Build();
 

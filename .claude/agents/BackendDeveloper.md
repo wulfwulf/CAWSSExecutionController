@@ -51,10 +51,8 @@ In addition:
   JSON/HTTP vs. WebSockets inconsistency) that the Execution Controller connects to in order to report
   status changes (start/stop/pause/resume/completed/failed) — not polling.
 - Data access: PostgreSQL (System Database) for system data (Entity Framework Core is allowed as an
-  abstraction). The Backend API does NOT access the Execution Database (per-workload schemas/roles, which
-  since 22/09/2026 live on the SAME Postgres server as the System Database, but are provisioned and owned
-  by the Execution Controller — see CLAUDE.md §2/§3). The Backend API's own EF Core tables never touch
-  these schemas.
+  abstraction). Workloads have no database of their own: their output volumes and logs are owned by the
+  Execution Controller, and the Backend API reaches them only through its REST endpoints (US 4.7).
 - Integration with Keycloak (OIDC) for authentication/authorization — enforce SE.1 (own workloads only)
   and SE.2 (authentication required) on all endpoints, not just in the UI.
 - Unit tests of your own code where it is trivial (full test coverage is the BackendSoftwareTester

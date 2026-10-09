@@ -43,11 +43,44 @@ public sealed class FakeVolumeOperations : IVolumeOperations
     public Task<VolumesListResponse> ListAsync(CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 
-    public Task<VolumesListResponse> ListAsync(VolumesListParameters parameters, CancellationToken cancellationToken = default) =>
-        throw new NotSupportedException();
+    public int ListCalls { get; private set; }
 
-    public Task RemoveAsync(string name, bool? force = null, CancellationToken cancellationToken = default) =>
-        throw new NotSupportedException();
+    /// <summary>When set, ListAsync throws this instead.</summary>
+    public Exception? ListFailure { get; set; }
+
+    /// <summary>Supports only a filter on the presence of label keys.</summary>
+    public Task<VolumesListResponse> ListAsync(VolumesListParameters parameters, CancellationToken cancellationToken = default)
+    {
+        ListCalls++;
+        if (ListFailure is not null)
+        {
+            throw ListFailure;
+        }
+
+        var labelKeys = parameters.Filters["label"].Keys;
+        return Task.FromResult(new VolumesListResponse
+        {
+            Volumes = Volumes.Values.Where(volume => labelKeys.All(key => volume.Labels?.ContainsKey(key) == true)).ToList(),
+        });
+    }
+
+    /// <summary>Names of the volumes removed, in order.</summary>
+    public List<string> Removed { get; } = [];
+
+    /// <summary>When set, RemoveAsync throws this instead.</summary>
+    public Exception? RemoveFailure { get; set; }
+
+    public Task RemoveAsync(string name, bool? force = null, CancellationToken cancellationToken = default)
+    {
+        if (RemoveFailure is not null)
+        {
+            throw RemoveFailure;
+        }
+
+        Removed.Add(name);
+        Volumes.Remove(name);
+        return Task.CompletedTask;
+    }
 
     public Task<VolumesPruneResponse> PruneAsync(VolumesPruneParameters parameters = default!, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();

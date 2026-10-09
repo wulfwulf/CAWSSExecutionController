@@ -176,8 +176,23 @@ public sealed class FakeContainerOperations : IContainerOperations
     public Task<ContainerWaitResponse> WaitContainerAsync(string id, CancellationToken cancellationToken = default) =>
         OnWait is not null ? Task.FromResult(OnWait(id)) : throw new NotSupportedException();
 
-    public Task RemoveContainerAsync(string id, ContainerRemoveParameters parameters, CancellationToken cancellationToken = default) =>
-        throw new NotSupportedException();
+    /// <summary>Ids of the containers removed, in order.</summary>
+    public List<string> Removed { get; } = [];
+
+    /// <summary>Containers whose removal throws.</summary>
+    public HashSet<string> FailingRemovals { get; } = [];
+
+    public Task RemoveContainerAsync(string id, ContainerRemoveParameters parameters, CancellationToken cancellationToken = default)
+    {
+        if (FailingRemovals.Contains(id))
+        {
+            throw new DockerApiException(System.Net.HttpStatusCode.InternalServerError, $"cannot remove {id}");
+        }
+
+        Removed.Add(id);
+        Containers.TryRemove(id, out _);
+        return Task.CompletedTask;
+    }
 
     public Task<GetArchiveFromContainerResponse> GetArchiveFromContainerAsync(string id, GetArchiveFromContainerParameters parameters, bool statOnly, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();

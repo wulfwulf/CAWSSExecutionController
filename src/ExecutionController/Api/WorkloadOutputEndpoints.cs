@@ -6,6 +6,8 @@ namespace ExecutionController.Api;
 /// <summary>
 /// REST endpoints through which Backend API reads what a workload left behind (US 4.7, contracts.md):
 /// a zip of its output volume and its container's stdout/stderr. Same shared secret as ExecutionEndpoints.
+/// 404 when there is nothing, whether not yet or no longer: the Backend API, which knows whether the
+/// workload finished, tells these apart.
 /// </summary>
 public static class WorkloadOutputEndpoints
 {
@@ -32,7 +34,11 @@ public static class WorkloadOutputEndpoints
             return Results.Unauthorized();
         }
 
-        var writer = await find();
-        return writer is null ? Results.NotFound() : Results.Stream(destination => writer(destination, cancellationToken), contentType);
+        if (await find() is { } writer)
+        {
+            return Results.Stream(destination => writer(destination, cancellationToken), contentType);
+        }
+
+        return Results.NotFound();
     }
 }

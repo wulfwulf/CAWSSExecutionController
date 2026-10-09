@@ -7,9 +7,11 @@ namespace ExecutionController.Execution;
 
 /// <summary>
 /// Reads output volumes from the host's Docker volume directory, which must be mounted into this
-/// container at the path Docker reports as the volume's mountpoint, and container logs through Docker.
+/// container at the path Docker reports as the volume's mountpoint, and logs from the
+/// <see cref="WorkloadArchive"/> once saved there, else from the container through Docker.
 /// </summary>
-public sealed class DockerWorkloadOutputStore(IVolumeOperations volumes, IContainerOperations containers) : IWorkloadOutputStore
+public sealed class DockerWorkloadOutputStore(
+    IVolumeOperations volumes, IContainerOperations containers, WorkloadArchive archive) : IWorkloadOutputStore
 {
     // Symlinks are skipped, so a workload can't link to files outside its own volume.
     private static readonly EnumerationOptions OwnFilesOnly = new()
@@ -42,11 +44,23 @@ public sealed class DockerWorkloadOutputStore(IVolumeOperations volumes, IContai
 
     public async Task<ContentWriter?> FindLogsAsync(Guid workloadId, CancellationToken cancellationToken)
     {
+        if (archive.OpenLog(workloadId) is { } savedLog)
+        {
+            return async (destination, token) =>
+            {
+                await using (savedLog)
+                {
+                    await savedLog.CopyToAsync(destination, token);
+                }
+            };
+        }
+
         var containerId = await containers.FindNewestWorkloadContainerIdAsync(workloadId, cancellationToken);
-        return containerId is null ? null : (destination, token) => CopyContainerLogsAsync(containerId, destination, token);
+        return containerId is null ? null : (destination, token) => CopyContainerLogsAsync(containers, containerId, destination, token);
     }
 
-    private async Task CopyContainerLogsAsync(string containerId, Stream destination, CancellationToken cancellationToken)
+    internal static async Task CopyContainerLogsAsync(
+        IContainerOperations containers, string containerId, Stream destination, CancellationToken cancellationToken)
     {
         using var logs = await containers.GetContainerLogsAsync(
             containerId, tty: false, new ContainerLogsParameters { ShowStdout = true, ShowStderr = true }, cancellationToken);

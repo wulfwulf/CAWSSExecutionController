@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Globalization;
 using System.Net;
 using System.Text.RegularExpressions;
 using Contracts;
@@ -23,7 +22,8 @@ namespace ExecutionController.Execution;
 /// volume it was created with, instead of creating another one, and starts it again if it was interrupted
 /// (<see cref="WasInterrupted"/>) rather than finished. Each container is also named after its workload
 /// (<see cref="ContainerName"/>), so Docker rejects a second one when two starts race, and the later start
-/// adopts the container the earlier one created.
+/// adopts the container the earlier one created. A workload with a <see cref="WorkloadRecord"/>, whose
+/// final status was delivered, is never started: a start reports the recorded final status instead.
 /// </summary>
 public sealed class DockerWorkloadExecutor : IWorkloadExecutor
 {
@@ -43,6 +43,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
     private readonly IContainerOperations _containers;
     private readonly IImageOperations _images;
     private readonly IVolumeOperations _volumes;
+    private readonly WorkloadArchive _archive;
     private readonly DockerWorkloadExecutorOptions _options;
     private readonly ILogger<DockerWorkloadExecutor> _logger;
     private readonly HostBootTime _hostBootTime;
@@ -63,6 +64,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         IContainerOperations containers,
         IImageOperations images,
         IVolumeOperations volumes,
+        WorkloadArchive archive,
         IOptions<DockerWorkloadExecutorOptions> options,
         HostBootTime hostBootTime,
         ILogger<DockerWorkloadExecutor> logger)
@@ -70,6 +72,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         _containers = containers;
         _images = images;
         _volumes = volumes;
+        _archive = archive;
         _options = options.Value;
         _logger = logger;
         _hostBootTime = hostBootTime;
@@ -84,6 +87,14 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
 
     private async Task<ExecutionHandle> StartOrAdoptAsync(StartCommand command, bool createIfMissing, CancellationToken cancellationToken)
     {
+        if (await _archive.FindRecordAsync(command.WorkloadId, cancellationToken) is { } record)
+        {
+            // Its final status was delivered: never started again (R.1), not even an interrupted
+            // container, but reported again in case the Backend API lost it (R.3).
+            RaiseTerminal(command.WorkloadId, record.StatusCode, record.StatusText, record.FinishedAtUtc);
+            return new ExecutionHandle(command.WorkloadId, string.Empty);
+        }
+
         var existing = await FindContainerAsync(command.WorkloadId, cancellationToken);
         if (existing is not null)
         {
@@ -219,11 +230,12 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
                 await StartExistingContainerAsync(workloadId, container.ID, RestartedStatusText, cancellationToken);
                 break;
             case "exited" or "dead":
-                RaiseTerminalOnce(
+                // Reported even if it already was, since the Backend API asks because it missed it.
+                RaiseTerminal(
                     workloadId,
                     state.ExitCode == 0 ? StatusCode.Completed : StatusCode.Failed,
                     state.ExitCode == 0 ? "Container exited on its own" : $"Container exited with code {state.ExitCode}",
-                    ParseDockerTimestamp(state.FinishedAt));
+                    DockerTimestamp.Parse(state.FinishedAt));
                 break;
             case "created":
                 await StartExistingContainerAsync(workloadId, container.ID, "Container started", cancellationToken);
@@ -252,7 +264,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
     internal static bool WasInterrupted(ContainerState state, DateTimeOffset? hostBootTimeUtc) =>
         !state.OOMKilled
         && (state.ExitCode is KilledBySigkillExitCode or KilledBySigtermExitCode
-            || ParseDockerTimestamp(state.StartedAt) < hostBootTimeUtc);
+            || DockerTimestamp.Parse(state.StartedAt) < hostBootTimeUtc);
 
     /// <summary>Starts an existing container: one created but never started, or an interrupted one, which
     /// keeps its output and checkpoints.</summary>
@@ -274,12 +286,6 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
             RaiseTerminalOnce(workloadId, StatusCode.Failed, $"Start failed: {exception.Message}");
         }
     }
-
-    /// <summary>A Docker timestamp, or null when it's unset or unreadable.</summary>
-    private static DateTimeOffset? ParseDockerTimestamp(string? value) =>
-        DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var timestamp) && timestamp.Year > 1
-            ? timestamp
-            : null;
 
     /// <summary>Creates the workload's output volume, labelled with its id. Docker returns the existing
     /// volume when it is already there.</summary>
@@ -475,6 +481,13 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         {
             Raise(workloadId, statusCode, statusText, timestampUtc);
         }
+    }
+
+    /// <summary>Reports a terminal status whether or not one was already reported.</summary>
+    private void RaiseTerminal(Guid workloadId, string statusCode, string statusText, DateTimeOffset? timestampUtc)
+    {
+        _terminalStatusReported[workloadId] = 0;
+        Raise(workloadId, statusCode, statusText, timestampUtc);
     }
 
     /// <summary>
