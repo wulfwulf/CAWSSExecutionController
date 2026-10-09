@@ -2,8 +2,10 @@ using System.Net.WebSockets;
 using System.Text.Json;
 using System.Threading.Channels;
 using Contracts;
+using ExecutionController.Execution;
 using ExecutionController.Tests.Fakes;
 using ExecutionController.Transport;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -58,6 +60,52 @@ public sealed class WebSocketTransportAdapterTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask);
     }
 
+    /// <summary>What was sent may be cleaned up, so the cleanup learns about it.</summary>
+    [Fact]
+    public async Task RunAsync_EventSent_ReportsItAsDelivered()
+    {
+        // Arrange
+        await using var server = new LoopbackWebSocketServer();
+        var outbox = Channel.CreateUnbounded<StatusChangedEvent>();
+        var statusDelivery = new StatusDelivery();
+        var delivered = new List<StatusChangedEvent>();
+        statusDelivery.Delivered += (_, statusChangedEvent) => delivered.Add(statusChangedEvent);
+        await using var adapter = CreateAdapter(outbox, server.WsUrl, statusDelivery: statusDelivery);
+        await adapter.ConnectAsync(CancellationToken.None);
+        var completed = NewEvent(Guid.NewGuid(), StatusCode.Completed);
+        outbox.Writer.TryWrite(completed);
+        using var cancellationTokenSource = new CancellationTokenSource();
+
+        // Act
+        var runTask = adapter.RunAsync(cancellationTokenSource.Token);
+        await server.ReceiveTextAsync(Timeout);
+        await WaitUntilAsync(() => delivered.Count > 0);
+
+        // Assert
+        Assert.Equal([completed], delivered);
+        await cancellationTokenSource.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask);
+    }
+
+    /// <summary>An event that wasn't sent never lets the workload be cleaned up.</summary>
+    [Fact]
+    public async Task RunAsync_SendFails_ReportsNothingAsDelivered()
+    {
+        // Arrange
+        var outbox = Channel.CreateUnbounded<StatusChangedEvent>();
+        outbox.Writer.TryWrite(NewEvent(Guid.NewGuid(), StatusCode.Completed));
+        var statusDelivery = new StatusDelivery();
+        var delivered = new List<StatusChangedEvent>();
+        statusDelivery.Delivered += (_, statusChangedEvent) => delivered.Add(statusChangedEvent);
+        await using var adapter = CreateAdapter(outbox, NeverConnectedUrl, statusDelivery: statusDelivery);
+
+        // Act
+        await adapter.RunAsync(CancellationToken.None).WaitAsync(Timeout);
+
+        // Assert
+        Assert.Empty(delivered);
+    }
+
     /// <summary>RunAsync notices a dropped connection even without anything to send.</summary>
     [Fact]
     public async Task RunAsync_ServerClosesTheConnection_ReturnsNormally()
@@ -76,6 +124,29 @@ public sealed class WebSocketTransportAdapterTests
         // Assert
         Assert.Same(runTask, completed);
         Assert.True(runTask.IsCompletedSuccessfully);
+    }
+
+    /// <summary>A connection dropped without a close handshake makes the pending receive throw; RunAsync
+    /// logs it as lost and returns, so the hosted service reconnects.</summary>
+    [Fact]
+    public async Task RunAsync_ConnectionDropped_LogsItAsLostAndReturnsNormally()
+    {
+        // Arrange
+        var logger = new CapturingLogger();
+        await using var server = new LoopbackWebSocketServer();
+        await using var adapter = CreateAdapter(Channel.CreateUnbounded<StatusChangedEvent>(), server.WsUrl, logger: logger);
+        await adapter.ConnectAsync(CancellationToken.None);
+        await server.WaitForConnectionAsync(Timeout);
+        var runTask = adapter.RunAsync(CancellationToken.None);
+
+        // Act
+        server.DropConnection();
+        var completed = await Task.WhenAny(runTask, Task.Delay(Timeout));
+
+        // Assert
+        Assert.Same(runTask, completed);
+        Assert.True(runTask.IsCompletedSuccessfully);
+        Assert.Contains(logger.Entries, entry => entry.Level == LogLevel.Warning && entry.Exception is not null);
     }
 
     /// <summary>A failed send ends this connection's run without losing the event, so the next
@@ -147,14 +218,54 @@ public sealed class WebSocketTransportAdapterTests
     }
 
     private static WebSocketTransportAdapter CreateAdapter(
-        Channel<StatusChangedEvent> outbox, string webSocketUrl, string secret = "shared-secret") =>
+        Channel<StatusChangedEvent> outbox, string webSocketUrl, string secret = "shared-secret",
+        StatusDelivery? statusDelivery = null, ILogger<WebSocketTransportAdapter>? logger = null) =>
         new(outbox.Reader,
+            statusDelivery ?? new StatusDelivery(),
             Options.Create(new WebSocketTransportOptions { BackendWebSocketUrl = webSocketUrl, SharedSecret = secret }),
-            NullLogger<WebSocketTransportAdapter>.Instance);
+            logger ?? NullLogger<WebSocketTransportAdapter>.Instance);
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow + Timeout;
+        while (!condition() && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(20);
+        }
+    }
 
     private static StatusChangedEvent NewEvent(Guid workloadId, string statusCode) =>
         new(workloadId, statusCode, statusCode, DateTimeOffset.UtcNow);
 
     private static StatusChangedEvent Deserialize(string json) =>
         JsonSerializer.Deserialize<StatusChangedEvent>(json, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+
+    private sealed class CapturingLogger : ILogger<WebSocketTransportAdapter>
+    {
+        private readonly List<(LogLevel Level, Exception? Exception)> _entries = [];
+
+        public IReadOnlyList<(LogLevel Level, Exception? Exception)> Entries
+        {
+            get
+            {
+                lock (_entries)
+                {
+                    return [.. _entries];
+                }
+            }
+        }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            lock (_entries)
+            {
+                _entries.Add((logLevel, exception));
+            }
+        }
+    }
 }

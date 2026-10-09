@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Contracts;
+using ExecutionController.Logging;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -13,6 +14,11 @@ namespace ExecutionController.Execution;
 /// Each registered workload has its own loop that sleeps until its next window boundary. Windows are
 /// merged and sorted once in Register.
 ///
+/// A failed pause or resume never fails the workload, whose container is left as it was (R.1). It is
+/// retried TransitionAttempts times, with a delay doubling from TransitionRetryDelaySeconds, then again
+/// every TransitionRetryIntervalSeconds (or at the next boundary, if sooner) until the container is in
+/// the state its windows ask for at that time. Each failed attempt is logged to the log database.
+///
 /// A workload still running when its last window ends keeps running (resumed if paused), and every
 /// OverrunReportIntervalSeconds its reported progress is sent as a running StatusChangedEvent
 /// (<see cref="StatusReported"/>) so Backend API can re-estimate its finish.
@@ -24,7 +30,11 @@ public sealed class ExecutionWindowScheduler : BackgroundService
     private readonly IWorkloadExecutor _executor;
     private readonly TimeProvider _timeProvider;
     private readonly IWorkloadProgressReader _progressReader;
+    private readonly ILogRepository _logRepository;
     private readonly TimeSpan _overrunReportInterval;
+    private readonly int _transitionAttempts;
+    private readonly TimeSpan _transitionRetryDelay;
+    private readonly TimeSpan _transitionRetryInterval;
     private readonly ILogger<ExecutionWindowScheduler> _logger;
 
     private readonly ConcurrentDictionary<Guid, string> _statusByWorkload = new();
@@ -37,13 +47,18 @@ public sealed class ExecutionWindowScheduler : BackgroundService
         IWorkloadExecutor executor,
         TimeProvider timeProvider,
         IWorkloadProgressReader progressReader,
+        ILogRepository logRepository,
         IOptions<ExecutionWindowSchedulerOptions> options,
         ILogger<ExecutionWindowScheduler> logger)
     {
         _executor = executor;
         _timeProvider = timeProvider;
         _progressReader = progressReader;
+        _logRepository = logRepository;
         _overrunReportInterval = TimeSpan.FromSeconds(options.Value.OverrunReportIntervalSeconds);
+        _transitionAttempts = Math.Max(1, options.Value.TransitionAttempts);
+        _transitionRetryDelay = TimeSpan.FromSeconds(options.Value.TransitionRetryDelaySeconds);
+        _transitionRetryInterval = TimeSpan.FromSeconds(options.Value.TransitionRetryIntervalSeconds);
         _logger = logger;
         _executor.StatusChanged += OnStatusChanged;
     }
@@ -81,11 +96,11 @@ public sealed class ExecutionWindowScheduler : BackgroundService
         return Task.CompletedTask;
     }
 
-    private async Task RunLoopAsync(Guid workloadId, IReadOnlyList<ExecutionWindow> mergedWindows, CancellationToken ct)
+    private async Task RunLoopAsync(Guid workloadId, IReadOnlyList<ExecutionWindow> mergedWindows, CancellationToken cancellationToken)
     {
         try
         {
-            while (!ct.IsCancellationRequested)
+            while (!cancellationToken.IsCancellationRequested)
             {
                 if (!_statusByWorkload.TryGetValue(workloadId, out var status) ||
                     (status != StatusCode.Running && status != StatusCode.Paused))
@@ -94,19 +109,21 @@ public sealed class ExecutionWindowScheduler : BackgroundService
                 }
 
                 var (shouldBeRunning, nextBoundaryUtc) = Evaluate(_timeProvider.GetUtcNow(), mergedWindows);
-                await ApplyAsync(workloadId, status, shouldBeRunning, ct);
+                var converged = await ConvergeAsync(workloadId, shouldBeRunning, cancellationToken);
 
-                if (nextBoundaryUtc is null)
+                if (converged && nextBoundaryUtc is null)
                 {
                     // Past every window: keep reporting progress until it ends.
-                    await ReportOverrunAsync(workloadId, ct);
+                    await ReportOverrunAsync(workloadId, cancellationToken);
                     return;
                 }
 
-                var delay = nextBoundaryUtc.Value - _timeProvider.GetUtcNow();
+                var retryUtc = _timeProvider.GetUtcNow() + _transitionRetryInterval;
+                var wakeUpUtc = converged || nextBoundaryUtc < retryUtc ? nextBoundaryUtc!.Value : retryUtc;
+                var delay = wakeUpUtc - _timeProvider.GetUtcNow();
                 if (delay > TimeSpan.Zero)
                 {
-                    await Task.Delay(delay, _timeProvider, ct);
+                    await Task.Delay(delay, _timeProvider, cancellationToken);
                 }
             }
         }
@@ -116,9 +133,9 @@ public sealed class ExecutionWindowScheduler : BackgroundService
         }
         finally
         {
-            if (_loopsByWorkload.TryRemove(workloadId, out var cts))
+            if (_loopsByWorkload.TryRemove(workloadId, out var cancellationTokenSource))
             {
-                cts.Dispose();
+                cancellationTokenSource.Dispose();
             }
         }
     }
@@ -151,28 +168,74 @@ public sealed class ExecutionWindowScheduler : BackgroundService
         }
     }
 
-    private async Task ApplyAsync(Guid workloadId, string status, bool shouldBeRunning, CancellationToken ct)
+    /// <summary>Pauses or resumes the workload until it is in the state its windows ask for, at most
+    /// TransitionAttempts times.</summary>
+    /// <returns>Whether it is in that state, or no longer active.</returns>
+    private async Task<bool> ConvergeAsync(Guid workloadId, bool shouldBeRunning, CancellationToken cancellationToken)
+    {
+        var retryDelay = _transitionRetryDelay;
+        for (var attempt = 1; ; attempt++)
+        {
+            var status = _statusByWorkload.GetValueOrDefault(workloadId);
+            if (status is not (StatusCode.Running or StatusCode.Paused) || (status == StatusCode.Running) == shouldBeRunning)
+            {
+                return true;
+            }
+
+            if (await TryTransitionAsync(workloadId, status, shouldBeRunning, attempt, cancellationToken))
+            {
+                return true;
+            }
+
+            if (attempt == _transitionAttempts)
+            {
+                return false;
+            }
+
+            await Task.Delay(retryDelay, _timeProvider, cancellationToken);
+            retryDelay *= 2;
+        }
+    }
+
+    private async Task<bool> TryTransitionAsync(Guid workloadId, string status, bool shouldBeRunning, int attempt, CancellationToken cancellationToken)
     {
         try
         {
-            if (shouldBeRunning && status == StatusCode.Paused)
+            if (shouldBeRunning)
             {
-                await _executor.ResumeAsync(workloadId, ct);
+                await _executor.ResumeAsync(workloadId, cancellationToken);
+            }
+            else
+            {
+                await _executor.PauseAsync(workloadId, cancellationToken);
+            }
 
-                // Updated optimistically so the next iteration sees it; the compare-and-swap keeps a
-                // concurrent event (e.g. Failed) instead of overwriting it.
-                _statusByWorkload.TryUpdate(workloadId, StatusCode.Running, status);
-            }
-            else if (!shouldBeRunning && status == StatusCode.Running)
-            {
-                await _executor.PauseAsync(workloadId, ct);
-                _statusByWorkload.TryUpdate(workloadId, StatusCode.Paused, status);
-            }
+            // Updated optimistically so the next iteration sees it; the compare-and-swap keeps a
+            // concurrent event (e.g. Failed) instead of overwriting it.
+            _statusByWorkload.TryUpdate(workloadId, shouldBeRunning ? StatusCode.Running : StatusCode.Paused, status);
+            return true;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            // R.2 backstop: the executor reports failures as events, but a throw must not end the loop.
-            _logger.LogError(ex, "Window transition failed for workload {WorkloadId}", workloadId);
+            var message = $"{(shouldBeRunning ? "Resuming" : "Pausing")} the container failed (attempt {attempt} of {_transitionAttempts}); it is retried: {exception.Message}";
+            _logger.LogWarning(exception, "Workload {WorkloadId}: {Message}", workloadId, message);
+            await WriteLogAsync(workloadId, message);
+            return false;
+        }
+    }
+
+    private async Task WriteLogAsync(Guid workloadId, string message)
+    {
+        try
+        {
+            await _logRepository.WriteAsync(
+                new LogEntry(workloadId.ToString(), _timeProvider.GetUtcNow(), LogSeverity.Warning, "execution-controller", message),
+                CancellationToken.None);
+        }
+        catch (Exception exception)
+        {
+            // R.2: a CouchDB failure must not stop the retries.
+            _logger.LogWarning(exception, "Failed to write a log entry for workload {WorkloadId}", workloadId);
         }
     }
 

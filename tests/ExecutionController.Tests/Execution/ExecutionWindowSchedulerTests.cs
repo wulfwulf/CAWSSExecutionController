@@ -1,5 +1,6 @@
 using Contracts;
 using ExecutionController.Execution;
+using ExecutionController.Logging;
 using ExecutionController.Tests.Fakes;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -16,6 +17,10 @@ public sealed class ExecutionWindowSchedulerTests
     private static readonly DateTimeOffset Epoch = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly TimeSpan SettleDelay = TimeSpan.FromMilliseconds(50);
     private static readonly TimeSpan OverrunReportInterval = TimeSpan.FromSeconds(60);
+    private const int TransitionAttempts = 3;
+    private static readonly TimeSpan TransitionRetryDelay = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan TransitionRetryInterval = TimeSpan.FromSeconds(60);
+    private const int AlwaysFailing = 1000;
 
     [Fact]
     public void MergeWindows_SeparateWindowsOutOfOrder_KeepsThemSeparateAndSorted()
@@ -291,7 +296,7 @@ public sealed class ExecutionWindowSchedulerTests
     public async Task Register_ReadingProgressFailedOnce_ReportsAtTheNextInterval()
     {
         // Arrange
-        var progressReader = new FakeWorkloadProgressReader { Failure = new InvalidOperationException("db down"), Progress = 70m };
+        var progressReader = new FakeWorkloadProgressReader { Failure = new InvalidOperationException("docker down"), Progress = 70m };
         var sut = CreateSut(progressReader);
         var reports = RecordReports(sut.Scheduler);
         sut.Scheduler.Register(Guid.NewGuid(), []);
@@ -418,6 +423,168 @@ public sealed class ExecutionWindowSchedulerTests
         Assert.Contains(healthyWorkload, executor.PauseCalls);
     }
 
+    /// <summary>A container adopted as paused inside one of its windows is resumed straight away.</summary>
+    [Fact]
+    public async Task Register_AdoptedPausedInsideAWindow_ResumesTheWorkload()
+    {
+        // Arrange
+        var sut = CreateSut();
+        var workloadId = Guid.NewGuid();
+        sut.Executor.RaiseStatusChanged(new StatusChangedEvent(workloadId, StatusCode.Paused, "adopted", sut.Clock.GetUtcNow()));
+
+        // Act
+        sut.Scheduler.Register(workloadId, [new ExecutionWindow(Epoch.AddHours(-1), Epoch.AddHours(1))]);
+        await Task.Delay(SettleDelay);
+
+        // Assert
+        Assert.Equal([workloadId], sut.Executor.ResumeCalls);
+    }
+
+    /// <summary>R.1: a failed pause leaves the container running and is retried, never failed.</summary>
+    [Fact]
+    public async Task Register_PauseFailsOnce_PausesAfterTheRetryDelay()
+    {
+        // Arrange
+        var sut = CreateSut();
+        var workloadId = Guid.NewGuid();
+        sut.Executor.FailingPauseCount = 1;
+        sut.Scheduler.Register(workloadId, [new ExecutionWindow(Epoch.AddHours(1), Epoch.AddHours(2))]);
+        await Task.Delay(SettleDelay);
+
+        // Act
+        await AdvanceAsync(sut.Clock, TransitionRetryDelay);
+
+        // Assert
+        Assert.Equal([workloadId, workloadId], sut.Executor.PauseCalls);
+    }
+
+    [Fact]
+    public async Task Register_PauseKeepsFailing_StopsAfterTheAttemptsOfOneSeries()
+    {
+        // Arrange
+        var sut = CreateSut();
+        sut.Executor.FailingPauseCount = AlwaysFailing;
+        sut.Scheduler.Register(Guid.NewGuid(), [new ExecutionWindow(Epoch.AddHours(1), Epoch.AddHours(2))]);
+        await FailFirstSeriesOfAttemptsAsync(sut.Clock);
+
+        // Act
+        await AdvanceAsync(sut.Clock, TransitionRetryInterval / 2);
+
+        // Assert
+        Assert.Equal(TransitionAttempts, sut.Executor.PauseCalls.Count);
+    }
+
+    /// <summary>P.1: the scheduler keeps converging the container to the state its windows ask for.</summary>
+    [Fact]
+    public async Task Register_PauseKeepsFailing_StartsAnotherSeriesAfterTheRetryInterval()
+    {
+        // Arrange
+        var sut = CreateSut();
+        sut.Executor.FailingPauseCount = AlwaysFailing;
+        sut.Scheduler.Register(Guid.NewGuid(), [new ExecutionWindow(Epoch.AddHours(1), Epoch.AddHours(2))]);
+        await FailFirstSeriesOfAttemptsAsync(sut.Clock);
+
+        // Act
+        await AdvanceAsync(sut.Clock, TransitionRetryInterval);
+
+        // Assert
+        Assert.Equal(TransitionAttempts + 1, sut.Executor.PauseCalls.Count);
+    }
+
+    /// <summary>The window starts before the next series is due, and the workload, never paused, already runs.</summary>
+    [Fact]
+    public async Task Register_PauseFailsUntilTheWindowStarts_LeavesTheWorkloadRunning()
+    {
+        // Arrange
+        var sut = CreateSut();
+        var windowStartUtc = Epoch.AddSeconds(20);
+        sut.Executor.FailingPauseCount = AlwaysFailing;
+        sut.Scheduler.Register(Guid.NewGuid(), [new ExecutionWindow(windowStartUtc, Epoch.AddHours(2))]);
+        await FailFirstSeriesOfAttemptsAsync(sut.Clock);
+
+        // Act
+        await AdvanceAsync(sut.Clock, windowStartUtc - sut.Clock.GetUtcNow());
+
+        // Assert
+        Assert.Equal(TransitionAttempts, sut.Executor.PauseCalls.Count);
+        Assert.Empty(sut.Executor.ResumeCalls);
+    }
+
+    [Fact]
+    public async Task Register_ResumeFailsWhenTheWindowStarts_ResumesAfterTheRetryDelay()
+    {
+        // Arrange
+        var sut = CreateSut();
+        var workloadId = Guid.NewGuid();
+        sut.Executor.FailingResumeCount = 1;
+        sut.Scheduler.Register(workloadId, [new ExecutionWindow(Epoch.AddHours(1), Epoch.AddHours(2))]);
+        await Task.Delay(SettleDelay);
+        await AdvanceAsync(sut.Clock, TimeSpan.FromHours(1));
+
+        // Act
+        await AdvanceAsync(sut.Clock, TransitionRetryDelay);
+
+        // Assert
+        Assert.Equal([workloadId, workloadId], sut.Executor.ResumeCalls);
+    }
+
+    /// <summary>Past its windows a workload must run; progress is reported once it does.</summary>
+    [Fact]
+    public async Task Register_ResumeFailsPastTheLastWindow_ResumesInTheNextSeriesAndReportsProgress()
+    {
+        // Arrange
+        var sut = CreateSut();
+        var reports = RecordReports(sut.Scheduler);
+        var workloadId = Guid.NewGuid();
+        sut.Executor.RaiseStatusChanged(new StatusChangedEvent(workloadId, StatusCode.Paused, "adopted", Epoch));
+        sut.Executor.FailingResumeCount = TransitionAttempts;
+        sut.Scheduler.Register(workloadId, []);
+        await FailFirstSeriesOfAttemptsAsync(sut.Clock);
+
+        // Act
+        await AdvanceAsync(sut.Clock, TransitionRetryInterval);
+
+        // Assert
+        Assert.Equal(StatusCode.Running, Assert.Single(reports).StatusCode);
+    }
+
+    [Fact]
+    public async Task Register_PauseFails_LogsTheFailedAttemptAsAWarning()
+    {
+        // Arrange
+        var sut = CreateSut();
+        var workloadId = Guid.NewGuid();
+        sut.Executor.FailingPauseCount = 1;
+
+        // Act
+        sut.Scheduler.Register(workloadId, [new ExecutionWindow(Epoch.AddHours(1), Epoch.AddHours(2))]);
+        await Task.Delay(SettleDelay);
+
+        // Assert
+        var entry = Assert.Single(sut.LogRepository.WrittenEntries);
+        Assert.Equal(workloadId.ToString(), entry.WorkloadId);
+        Assert.Equal(LogSeverity.Warning, entry.Level);
+        Assert.Contains($"attempt 1 of {TransitionAttempts}", entry.Message);
+    }
+
+    /// <summary>R.2: a CouchDB failure must not stop the retries.</summary>
+    [Fact]
+    public async Task Register_LoggingAFailedPauseFails_StillRetries()
+    {
+        // Arrange
+        var sut = CreateSut();
+        sut.LogRepository.Failure = new HttpRequestException("CouchDB unreachable");
+        sut.Executor.FailingPauseCount = 1;
+        sut.Scheduler.Register(Guid.NewGuid(), [new ExecutionWindow(Epoch.AddHours(1), Epoch.AddHours(2))]);
+        await Task.Delay(SettleDelay);
+
+        // Act
+        await AdvanceAsync(sut.Clock, TransitionRetryDelay);
+
+        // Assert
+        Assert.Equal(2, sut.Executor.PauseCalls.Count);
+    }
+
     /// <summary>StopAsync returns promptly even while a loop sleeps on a long delay.</summary>
     [Fact]
     public async Task StopAsync_WorkloadWaitingOnABoundary_CompletesPromptly()
@@ -462,20 +629,36 @@ public sealed class ExecutionWindowSchedulerTests
         Assert.Empty(sut.Executor.ResumeCalls);
     }
 
-    private sealed record Sut(ExecutionWindowScheduler Scheduler, FakeWorkloadExecutor Executor, ManualTimeProvider Clock);
+    private sealed record Sut(ExecutionWindowScheduler Scheduler, FakeWorkloadExecutor Executor, ManualTimeProvider Clock, FakeLogRepository LogRepository);
 
     private static Sut CreateSut(FakeWorkloadProgressReader? progressReader = null)
     {
         var executor = new FakeWorkloadExecutor();
         var clock = new ManualTimeProvider(Epoch);
-        return new Sut(CreateScheduler(executor, clock, progressReader ?? new FakeWorkloadProgressReader()), executor, clock);
+        var logRepository = new FakeLogRepository();
+        return new Sut(CreateScheduler(executor, clock, progressReader ?? new FakeWorkloadProgressReader(), logRepository), executor, clock, logRepository);
     }
 
     private static ExecutionWindowScheduler CreateScheduler(
-        IWorkloadExecutor executor, ManualTimeProvider clock, FakeWorkloadProgressReader progressReader) =>
-        new(executor, clock, progressReader,
-            Options.Create(new ExecutionWindowSchedulerOptions { OverrunReportIntervalSeconds = (int)OverrunReportInterval.TotalSeconds }),
+        IWorkloadExecutor executor, ManualTimeProvider clock, FakeWorkloadProgressReader progressReader, FakeLogRepository? logRepository = null) =>
+        new(executor, clock, progressReader, logRepository ?? new FakeLogRepository(),
+            Options.Create(new ExecutionWindowSchedulerOptions
+            {
+                OverrunReportIntervalSeconds = (int)OverrunReportInterval.TotalSeconds,
+                TransitionAttempts = TransitionAttempts,
+                TransitionRetryDelaySeconds = (int)TransitionRetryDelay.TotalSeconds,
+                TransitionRetryIntervalSeconds = (int)TransitionRetryInterval.TotalSeconds,
+            }),
             NullLogger<ExecutionWindowScheduler>.Instance);
+
+    /// <summary>Lets the first series of attempts run to its end: the first attempt fails at once, the
+    /// others after the doubling retry delays.</summary>
+    private static async Task FailFirstSeriesOfAttemptsAsync(ManualTimeProvider clock)
+    {
+        await Task.Delay(SettleDelay);
+        await AdvanceAsync(clock, TransitionRetryDelay);
+        await AdvanceAsync(clock, TransitionRetryDelay * 2);
+    }
 
     private static List<StatusChangedEvent> RecordReports(ExecutionWindowScheduler scheduler)
     {
@@ -500,6 +683,9 @@ public sealed class ExecutionWindowSchedulerTests
 #pragma warning restore CS0067
 
         public Task<ExecutionHandle> StartAsync(StartCommand command, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public Task<ExecutionHandle> AdoptAsync(StartCommand command, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
 
         public Task PauseAsync(Guid workloadId, CancellationToken cancellationToken)

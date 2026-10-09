@@ -22,23 +22,39 @@ builder.Services.Configure<WebSocketTransportOptions>(o =>
     configuration.GetSection(WebSocketTransportOptions.SectionName).Bind(o);
 });
 
-builder.Services.Configure<DockerWorkloadExecutorOptions>(o =>
+builder.Services.Configure<DockerWorkloadExecutorOptions>(options =>
 {
-    configuration.GetSection(DockerWorkloadExecutorOptions.SectionName).Bind(o);
-    // Optional: the network, containing only Postgres, that workloads join.
-    o.WorkloadNetwork = configuration["EXECUTION_WORKLOAD_NETWORK"] ?? o.WorkloadNetwork;
+    configuration.GetSection(DockerWorkloadExecutorOptions.SectionName).Bind(options);
     // Optional: lets workload images be pulled from the system registry. Unset = anonymous pulls only.
-    o.RegistryUrl = configuration["DOCKER_REGISTRY_PUBLIC_URL"] ?? o.RegistryUrl;
-    o.RegistryUsername = configuration["DOCKER_REGISTRY_API_USERNAME"] ?? o.RegistryUsername;
-    o.RegistryPassword = configuration["DOCKER_REGISTRY_API_PASSWORD"] ?? o.RegistryPassword;
+    options.RegistryUrl = configuration["DOCKER_REGISTRY_PUBLIC_URL"] ?? options.RegistryUrl;
+    options.RegistryUsername = configuration["DOCKER_REGISTRY_API_USERNAME"] ?? options.RegistryUsername;
+    options.RegistryPassword = configuration["DOCKER_REGISTRY_API_PASSWORD"] ?? options.RegistryPassword;
 });
 
-// Per-workload Execution Database: a schema and role on Backend API's Postgres server (same env var).
-builder.Services.Configure<ExecutionDatabaseProvisionerOptions>(o =>
+// Docker accepts 10-1000, or 0 for its default; anything else would fail every container create.
+builder.Services.AddOptions<DockerWorkloadExecutorOptions>()
+    .Validate(options => options.BlkioWeight is 0 or (>= 10 and <= 1000), "DockerWorkloadExecutor:BlkioWeight must be 0 or 10-1000")
+    .ValidateOnStart();
+
+builder.Services.Configure<DiskSpaceGuardOptions>(options =>
 {
-    o.SystemDatabaseConnectionString = configuration["POSTGRES_CONNECTION_STRING"]
-        ?? throw new InvalidOperationException("POSTGRES_CONNECTION_STRING is required");
+    configuration.GetSection(DiskSpaceGuardOptions.SectionName).Bind(options);
+    options.VolumesPath = configuration["DOCKER_VOLUMES_PATH"] ?? options.VolumesPath;
 });
+builder.Services.AddSingleton<DiskSpaceGuard>();
+
+builder.Services.Configure<WorkloadRetentionOptions>(options =>
+{
+    configuration.GetSection(WorkloadRetentionOptions.SectionName).Bind(options);
+    options.DataPath = configuration["EXECUTION_CONTROLLER_DATA_PATH"] ?? options.DataPath;
+    options.RetentionDays = configuration.GetValue("OUTPUT_RETENTION_DAYS", options.RetentionDays);
+});
+builder.Services.AddOptions<WorkloadRetentionOptions>()
+    .Validate(options => options.RetentionDays >= 1, "OUTPUT_RETENTION_DAYS must be at least 1")
+    .Validate(options => options.SweepIntervalMinutes >= 1, "WorkloadRetention:SweepIntervalMinutes must be at least 1")
+    .ValidateOnStart();
+builder.Services.AddSingleton<WorkloadArchive>();
+builder.Services.AddSingleton<StatusDelivery>();
 
 builder.Services.Configure<CouchDbOptions>(o =>
 {
@@ -57,21 +73,26 @@ var dockerClient = string.IsNullOrWhiteSpace(dockerHost)
 builder.Services.AddSingleton<IDockerClient>(dockerClient);
 builder.Services.AddSingleton(sp => sp.GetRequiredService<IDockerClient>().Containers);
 builder.Services.AddSingleton(serviceProvider => serviceProvider.GetRequiredService<IDockerClient>().Images);
+builder.Services.AddSingleton(serviceProvider => serviceProvider.GetRequiredService<IDockerClient>().Volumes);
+builder.Services.AddSingleton<HostBootTime>();
 builder.Services.AddSingleton<IWorkloadExecutor, DockerWorkloadExecutor>();
+builder.Services.AddSingleton<IWorkloadOutputStore, DockerWorkloadOutputStore>();
 
 builder.Services.AddHttpClient<ILogRepository, CouchDbLogRepository>();
 
 builder.Services.Configure<ExecutionWindowSchedulerOptions>(o =>
     configuration.GetSection(ExecutionWindowSchedulerOptions.SectionName).Bind(o));
-builder.Services.AddSingleton<IWorkloadProgressReader, NpgsqlWorkloadProgressReader>();
+builder.Services.AddSingleton<IWorkloadProgressReader, ContainerLogProgressReader>();
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<ExecutionWindowScheduler>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ExecutionWindowScheduler>());
 builder.Services.AddHostedService<ExecutionControllerHostedService>();
+builder.Services.AddHostedService<WorkloadCleanup>();
 
 var app = builder.Build();
 
 app.MapExecutionEndpoints(sharedSecret);
+app.MapWorkloadOutputEndpoints(sharedSecret);
 
 app.Run();

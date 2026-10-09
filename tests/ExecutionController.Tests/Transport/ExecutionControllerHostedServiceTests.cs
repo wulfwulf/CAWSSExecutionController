@@ -204,6 +204,7 @@ public sealed class ExecutionControllerHostedServiceTests
 
     private static ExecutionWindowScheduler CreateScheduler(FakeWorkloadExecutor executor, FakeWorkloadProgressReader progressReader) =>
         new(executor, TimeProvider.System, progressReader,
+            new FakeLogRepository(),
             Options.Create(new ExecutionWindowSchedulerOptions()),
             NullLogger<ExecutionWindowScheduler>.Instance);
 
@@ -213,6 +214,7 @@ public sealed class ExecutionControllerHostedServiceTests
         ILogger<ExecutionControllerHostedService>? logger = null) =>
         new(executor,
             scheduler ?? CreateScheduler(executor, new FakeWorkloadProgressReader()),
+            new StatusDelivery(),
             Options.Create(new WebSocketTransportOptions
             {
                 BackendWebSocketUrl = backendWebSocketUrl,

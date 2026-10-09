@@ -41,13 +41,11 @@ forecast is NOT fetched from here — the Backend API's Scheduler component call
   image itself lives in the Backend API's Workload Component, NOT here — do not implement that part, it
   belongs to the BackendDeveloper agent. Remember the KA-04 pattern from CLAUDE.md §8 for per-user
   registry credentials: overwritten on rotation and never persisted in the system database.
-- **Execution Database**: the Execution Controller creates and owns its own PostgreSQL schema + its own
-  role per workload (cf. CLAUDE.md §3/§4), for that workload's persistent data/checkpoints.
-  **Changed 22/09/2026**: no longer a separate database container — the schema/role lives directly on the
-  System Database server (the same server as the Backend API's EF Core tables), via the Execution
-  Controller's own direct Postgres connection (`POSTGRES_CONNECTION_STRING`). Physically the same server,
-  logically separate ownership — the Backend API never touches these schemas, and the Execution
-  Controller never touches the Backend API's own tables.
+- **Output volumes**: the Execution Controller creates and owns one Docker volume per workload, mounted
+  at the workload's `outputPath` (CLAUDE.md §3), serves its content and the container's logs to the
+  Backend API, and deletes them after the retention period. It has no Postgres access and never touches
+  the Backend API's tables; workload progress comes from the `CAWSS_PROGRESS` stdout line
+  (`docs/architecture/workload-conventions.md`).
 - Error handling and retries for all external calls, without masking real errors from the user (cf.
   US 4.6 "Notification on errors").
 
