@@ -4,6 +4,7 @@ using System.Threading.Channels;
 using Contracts;
 using ExecutionController.Tests.Fakes;
 using ExecutionController.Transport;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -78,6 +79,29 @@ public sealed class WebSocketTransportAdapterTests
         Assert.True(runTask.IsCompletedSuccessfully);
     }
 
+    /// <summary>A connection dropped without a close handshake makes the pending receive throw; RunAsync
+    /// logs it as lost and returns, so the hosted service reconnects.</summary>
+    [Fact]
+    public async Task RunAsync_ConnectionDropped_LogsItAsLostAndReturnsNormally()
+    {
+        // Arrange
+        var logger = new CapturingLogger();
+        await using var server = new LoopbackWebSocketServer();
+        await using var adapter = CreateAdapter(Channel.CreateUnbounded<StatusChangedEvent>(), server.WsUrl, logger: logger);
+        await adapter.ConnectAsync(CancellationToken.None);
+        await server.WaitForConnectionAsync(Timeout);
+        var runTask = adapter.RunAsync(CancellationToken.None);
+
+        // Act
+        server.DropConnection();
+        var completed = await Task.WhenAny(runTask, Task.Delay(Timeout));
+
+        // Assert
+        Assert.Same(runTask, completed);
+        Assert.True(runTask.IsCompletedSuccessfully);
+        Assert.Contains(logger.Entries, entry => entry.Level == LogLevel.Warning && entry.Exception is not null);
+    }
+
     /// <summary>A failed send ends this connection's run without losing the event, so the next
     /// connection sends it.</summary>
     [Fact]
@@ -147,14 +171,44 @@ public sealed class WebSocketTransportAdapterTests
     }
 
     private static WebSocketTransportAdapter CreateAdapter(
-        Channel<StatusChangedEvent> outbox, string webSocketUrl, string secret = "shared-secret") =>
+        Channel<StatusChangedEvent> outbox, string webSocketUrl, string secret = "shared-secret",
+        ILogger<WebSocketTransportAdapter>? logger = null) =>
         new(outbox.Reader,
             Options.Create(new WebSocketTransportOptions { BackendWebSocketUrl = webSocketUrl, SharedSecret = secret }),
-            NullLogger<WebSocketTransportAdapter>.Instance);
+            logger ?? NullLogger<WebSocketTransportAdapter>.Instance);
 
     private static StatusChangedEvent NewEvent(Guid workloadId, string statusCode) =>
         new(workloadId, statusCode, statusCode, DateTimeOffset.UtcNow);
 
     private static StatusChangedEvent Deserialize(string json) =>
         JsonSerializer.Deserialize<StatusChangedEvent>(json, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+
+    private sealed class CapturingLogger : ILogger<WebSocketTransportAdapter>
+    {
+        private readonly List<(LogLevel Level, Exception? Exception)> _entries = [];
+
+        public IReadOnlyList<(LogLevel Level, Exception? Exception)> Entries
+        {
+            get
+            {
+                lock (_entries)
+                {
+                    return [.. _entries];
+                }
+            }
+        }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            lock (_entries)
+            {
+                _entries.Add((logLevel, exception));
+            }
+        }
+    }
 }
