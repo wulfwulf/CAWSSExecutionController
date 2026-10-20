@@ -14,7 +14,12 @@ public sealed class PeakMemoryTrackerTests : IDisposable
     private const int SampleIntervalSeconds = 10;
     private const long BytesPerMegabyte = 1024 * 1024;
     private const int SampleMb = 250;
-    private const string FallbackWarning = "sampling Docker's memory usage instead";
+    private const int UsageMb = 900;
+    private const int InactiveFileMb = 200;
+    private const int WorkingSetMb = UsageMb - InactiveFileMb;
+    private const string InactiveFileStat = "inactive_file";
+    private const string CgroupV1InactiveFileStat = "total_inactive_file";
+    private const string FallbackWarning = "sampling Docker's stats instead";
     private const string SampleFailedWarning = "Could not sample the memory";
 
     private static readonly TimeSpan SampleInterval = TimeSpan.FromSeconds(SampleIntervalSeconds);
@@ -23,15 +28,15 @@ public sealed class PeakMemoryTrackerTests : IDisposable
 
     public void Dispose() => _cgroup.Dispose();
 
+    /// <summary>The working set leaves out the inactive file cache, which the kernel reclaims first.</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task TakePeakMegabytes_MemoryPeakOfEitherCgroupDriver_ReturnsItInMegabytes(bool systemdDriver)
+    public async Task TakePeakMegabytes_CgroupOfEitherDriver_ReturnsTheWorkingSetInMegabytes(bool systemdDriver)
     {
         // Arrange
-        const int peakMb = 700;
         var workloadId = Guid.NewGuid();
-        _cgroup.WriteMemoryPeak(ContainerId, $"{peakMb * BytesPerMegabyte}\n", systemdDriver);
+        _cgroup.WriteMemory(ContainerId, UsageMb * BytesPerMegabyte, InactiveFileMb * BytesPerMegabyte, systemdDriver);
         var tracker = CreateTracker(new FakeContainerOperations());
         await SampleOnceAsync(tracker, workloadId, ContainerId);
 
@@ -39,7 +44,7 @@ public sealed class PeakMemoryTrackerTests : IDisposable
         var peak = tracker.TakePeakMegabytes(workloadId);
 
         // Assert
-        Assert.Equal(peakMb, peak);
+        Assert.Equal(WorkingSetMb, peak);
     }
 
     /// <summary>A workload that used all of its RAM reports exactly its limit, never one MB less.</summary>
@@ -49,7 +54,7 @@ public sealed class PeakMemoryTrackerTests : IDisposable
         // Arrange
         const int wholeMegabytes = 511;
         var workloadId = Guid.NewGuid();
-        _cgroup.WriteMemoryPeak(ContainerId, $"{wholeMegabytes * BytesPerMegabyte + 1}");
+        _cgroup.WriteMemory(ContainerId, wholeMegabytes * BytesPerMegabyte + 1, inactiveFileBytes: 0);
         var tracker = CreateTracker(new FakeContainerOperations());
         await SampleOnceAsync(tracker, workloadId, ContainerId);
 
@@ -61,57 +66,111 @@ public sealed class PeakMemoryTrackerTests : IDisposable
     }
 
     [Fact]
-    public async Task TakePeakMegabytes_MemoryPeakGrewBetweenSamples_ReturnsTheLatest()
+    public async Task TakePeakMegabytes_MemoryStatWithoutInactiveFile_ReturnsAllOfMemoryCurrent()
     {
         // Arrange
-        const int firstPeakMb = 100;
-        const int latestPeakMb = 400;
+        var workloadId = Guid.NewGuid();
+        _cgroup.WriteMemoryFiles(ContainerId, $"{UsageMb * BytesPerMegabyte}\n", "anon 0\n");
+        var tracker = CreateTracker(new FakeContainerOperations());
+        await SampleOnceAsync(tracker, workloadId, ContainerId);
+
+        // Act
+        var peak = tracker.TakePeakMegabytes(workloadId);
+
+        // Assert
+        Assert.Equal(UsageMb, peak);
+    }
+
+    /// <summary>The working set is clamped at zero, so it never counts as a sample.</summary>
+    [Fact]
+    public async Task TakePeakMegabytes_InactiveFileAboveMemoryCurrent_ReturnsNull()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        _cgroup.WriteMemory(ContainerId, InactiveFileMb * BytesPerMegabyte, UsageMb * BytesPerMegabyte);
+        var tracker = CreateTracker(new FakeContainerOperations());
+        await SampleOnceAsync(tracker, workloadId, ContainerId);
+
+        // Act
+        var peak = tracker.TakePeakMegabytes(workloadId);
+
+        // Assert
+        Assert.Null(peak);
+    }
+
+    [Fact]
+    public async Task TakePeakMegabytes_WorkingSetGrewBetweenSamples_ReturnsTheLatest()
+    {
+        // Arrange
+        const int firstWorkingSetMb = 100;
+        const int latestWorkingSetMb = 400;
         var workloadId = Guid.NewGuid();
         var timeProvider = new ManualTimeProvider(DateTimeOffset.UtcNow);
-        _cgroup.WriteMemoryPeak(ContainerId, $"{firstPeakMb * BytesPerMegabyte}");
+        _cgroup.WriteMemory(ContainerId, firstWorkingSetMb * BytesPerMegabyte, inactiveFileBytes: 0);
         var tracker = CreateTracker(new FakeContainerOperations(), timeProvider);
         using var stopSampling = new CancellationTokenSource();
         var sampling = tracker.SampleUntilCancelledAsync(workloadId, ContainerId, stopSampling.Token);
-        _cgroup.WriteMemoryPeak(ContainerId, $"{latestPeakMb * BytesPerMegabyte}");
+        _cgroup.WriteMemory(ContainerId, latestWorkingSetMb * BytesPerMegabyte, inactiveFileBytes: 0);
         await TakeOneMoreSampleAndStopAsync(timeProvider, stopSampling, sampling);
 
         // Act
         var peak = tracker.TakePeakMegabytes(workloadId);
 
         // Assert
-        Assert.Equal(latestPeakMb, peak);
+        Assert.Equal(latestWorkingSetMb, peak);
     }
 
-    /// <summary>Docker's usage, unlike memory.peak, falls again when the workload frees memory.</summary>
+    /// <summary>The working set falls again when the workload frees memory.</summary>
     [Fact]
-    public async Task TakePeakMegabytes_StatsUsageFellBetweenSamples_ReturnsTheHighestSample()
+    public async Task TakePeakMegabytes_WorkingSetFellBetweenSamples_ReturnsTheHighestSample()
     {
         // Arrange
-        const int highestUsageMb = 300;
-        const int laterUsageMb = 100;
+        const int highestWorkingSetMb = 300;
+        const int laterWorkingSetMb = 100;
         var workloadId = Guid.NewGuid();
         var timeProvider = new ManualTimeProvider(DateTimeOffset.UtcNow);
-        var usagesMb = new Queue<int>([highestUsageMb, laterUsageMb]);
-        var containers = new FakeContainerOperations { OnStats = _ => StatsWithUsage((ulong)(usagesMb.Dequeue() * BytesPerMegabyte)) };
-        var tracker = CreateTracker(containers, timeProvider);
+        _cgroup.WriteMemory(ContainerId, highestWorkingSetMb * BytesPerMegabyte, inactiveFileBytes: 0);
+        var tracker = CreateTracker(new FakeContainerOperations(), timeProvider);
         using var stopSampling = new CancellationTokenSource();
         var sampling = tracker.SampleUntilCancelledAsync(workloadId, ContainerId, stopSampling.Token);
+        _cgroup.WriteMemory(ContainerId, laterWorkingSetMb * BytesPerMegabyte, inactiveFileBytes: 0);
         await TakeOneMoreSampleAndStopAsync(timeProvider, stopSampling, sampling);
 
         // Act
         var peak = tracker.TakePeakMegabytes(workloadId);
 
         // Assert
-        Assert.Equal(highestUsageMb, peak);
+        Assert.Equal(highestWorkingSetMb, peak);
     }
 
-    /// <summary>E.g. no cgroup mount, or cgroup v1: the stats API's usage is the fallback.</summary>
-    [Fact]
-    public async Task TakePeakMegabytes_NoMemoryPeakFile_ReturnsDockerStatsUsage()
+    /// <summary>E.g. no cgroup mount, or cgroup v1: Docker's stats are the fallback, with the same definition.</summary>
+    [Theory]
+    [InlineData(InactiveFileStat)]
+    [InlineData(CgroupV1InactiveFileStat)]
+    public async Task TakePeakMegabytes_NoCgroupFiles_ReturnsTheWorkingSetFromDockerStats(string inactiveFileStat)
     {
         // Arrange
         var workloadId = Guid.NewGuid();
-        var containers = new FakeContainerOperations { OnStats = _ => StatsWithUsage(SampleMb * BytesPerMegabyte) };
+        var containers = new FakeContainerOperations
+        {
+            OnStats = _ => StatsWith(UsageMb * BytesPerMegabyte, new Dictionary<string, ulong> { [inactiveFileStat] = InactiveFileMb * BytesPerMegabyte }),
+        };
+        var tracker = CreateTracker(containers);
+        await SampleOnceAsync(tracker, workloadId, ContainerId);
+
+        // Act
+        var peak = tracker.TakePeakMegabytes(workloadId);
+
+        // Assert
+        Assert.Equal(WorkingSetMb, peak);
+    }
+
+    [Fact]
+    public async Task TakePeakMegabytes_DockerStatsWithoutInactiveFile_ReturnsTheirWholeUsage()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        var containers = new FakeContainerOperations { OnStats = _ => StatsWith(SampleMb * BytesPerMegabyte, stats: null) };
         var tracker = CreateTracker(containers);
         await SampleOnceAsync(tracker, workloadId, ContainerId);
 
@@ -123,12 +182,12 @@ public sealed class PeakMemoryTrackerTests : IDisposable
     }
 
     [Fact]
-    public async Task TakePeakMegabytes_UnparseableMemoryPeak_ReturnsDockerStatsUsage()
+    public async Task TakePeakMegabytes_UnparseableMemoryCurrent_ReturnsTheWorkingSetFromDockerStats()
     {
         // Arrange
         var workloadId = Guid.NewGuid();
-        _cgroup.WriteMemoryPeak(ContainerId, string.Empty);
-        var containers = new FakeContainerOperations { OnStats = _ => StatsWithUsage(SampleMb * BytesPerMegabyte) };
+        _cgroup.WriteMemoryFiles(ContainerId, string.Empty, string.Empty);
+        var containers = new FakeContainerOperations { OnStats = _ => StatsWith(SampleMb * BytesPerMegabyte, stats: null) };
         var tracker = CreateTracker(containers);
         await SampleOnceAsync(tracker, workloadId, ContainerId);
 
@@ -140,12 +199,13 @@ public sealed class PeakMemoryTrackerTests : IDisposable
     }
 
     /// <summary>An exited container's stats have no memory usage.</summary>
-    [Fact]
-    public async Task TakePeakMegabytes_StatsWithoutUsage_ReturnsNull()
+    [Theory]
+    [MemberData(nameof(StatsWithoutUsage))]
+    public async Task TakePeakMegabytes_DockerStatsWithoutUsage_ReturnsNull(ContainerStatsResponse stats)
     {
         // Arrange
         var workloadId = Guid.NewGuid();
-        var containers = new FakeContainerOperations { OnStats = _ => new ContainerStatsResponse { MemoryStats = new() } };
+        var containers = new FakeContainerOperations { OnStats = _ => stats };
         var tracker = CreateTracker(containers);
         await SampleOnceAsync(tracker, workloadId, ContainerId);
 
@@ -155,6 +215,8 @@ public sealed class PeakMemoryTrackerTests : IDisposable
         // Assert
         Assert.Null(peak);
     }
+
+    public static TheoryData<ContainerStatsResponse> StatsWithoutUsage() => [new() { MemoryStats = new() }, new()];
 
     [Fact]
     public async Task TakePeakMegabytes_NoSampleSucceeded_ReturnsNull()
@@ -189,7 +251,7 @@ public sealed class PeakMemoryTrackerTests : IDisposable
     {
         // Arrange
         var workloadId = Guid.NewGuid();
-        _cgroup.WriteMemoryPeak(ContainerId, $"{SampleMb * BytesPerMegabyte}");
+        _cgroup.WriteMemory(ContainerId, SampleMb * BytesPerMegabyte, inactiveFileBytes: 0);
         var tracker = CreateTracker(new FakeContainerOperations());
         await SampleOnceAsync(tracker, workloadId, ContainerId);
         tracker.TakePeakMegabytes(workloadId);
@@ -206,11 +268,11 @@ public sealed class PeakMemoryTrackerTests : IDisposable
     public async Task TakePeakMegabytes_SampledAgainWithALowerValue_KeepsTheEarlierPeak()
     {
         // Arrange
-        const int earlierUsageMb = 500;
-        const int laterUsageMb = 200;
+        const int earlierWorkingSetMb = 500;
+        const int laterWorkingSetMb = 200;
         var workloadId = Guid.NewGuid();
-        var usagesMb = new Queue<int>([earlierUsageMb, laterUsageMb]);
-        var containers = new FakeContainerOperations { OnStats = _ => StatsWithUsage((ulong)(usagesMb.Dequeue() * BytesPerMegabyte)) };
+        var workingSetsMb = new Queue<int>([earlierWorkingSetMb, laterWorkingSetMb]);
+        var containers = new FakeContainerOperations { OnStats = _ => StatsWith((ulong)(workingSetsMb.Dequeue() * BytesPerMegabyte), stats: null) };
         var tracker = CreateTracker(containers);
         await SampleOnceAsync(tracker, workloadId, ContainerId);
         await SampleOnceAsync(tracker, workloadId, ContainerId);
@@ -219,7 +281,7 @@ public sealed class PeakMemoryTrackerTests : IDisposable
         var peak = tracker.TakePeakMegabytes(workloadId);
 
         // Assert
-        Assert.Equal(earlierUsageMb, peak);
+        Assert.Equal(earlierWorkingSetMb, peak);
     }
 
     [Fact]
@@ -239,10 +301,10 @@ public sealed class PeakMemoryTrackerTests : IDisposable
 
     /// <summary>A missing cgroup mount is a configuration problem, so it is logged, but only once.</summary>
     [Fact]
-    public async Task SampleUntilCancelledAsync_NoMemoryPeakForTwoContainers_LogsTheFallbackOnce()
+    public async Task SampleUntilCancelledAsync_NoCgroupFilesForTwoContainers_LogsTheFallbackOnce()
     {
         // Arrange
-        var containers = new FakeContainerOperations { OnStats = _ => StatsWithUsage(BytesPerMegabyte) };
+        var containers = new FakeContainerOperations { OnStats = _ => StatsWith(BytesPerMegabyte, stats: null) };
         var logger = new CapturingLogger<PeakMemoryTracker>();
         var tracker = CreateTracker(containers, logger: logger);
 
@@ -294,6 +356,6 @@ public sealed class PeakMemoryTrackerTests : IDisposable
         await sampling;
     }
 
-    private static ContainerStatsResponse StatsWithUsage(ulong usageBytes) =>
-        new() { MemoryStats = new() { Usage = usageBytes } };
+    private static ContainerStatsResponse StatsWith(ulong usageBytes, IDictionary<string, ulong>? stats) =>
+        new() { MemoryStats = new() { Usage = usageBytes, Stats = stats } };
 }

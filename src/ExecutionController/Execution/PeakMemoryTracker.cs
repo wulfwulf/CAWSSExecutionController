@@ -6,13 +6,14 @@ using Microsoft.Extensions.Options;
 namespace ExecutionController.Execution;
 
 /// <summary>
-/// Samples the memory of workload containers while they run or are paused, and keeps the highest sample
-/// per workload until its final status is reported. A sample is the container cgroup's <c>memory.peak</c>
-/// on the host, the exact peak since the container last started, spikes included. The cgroup is removed
-/// when the container exits, so only growth after the last sample is missed. Where it can't be read
-/// (cgroup v1, no <see cref="PeakMemoryTrackerOptions.CgroupPath"/> mount, a kernel before 5.19), the
-/// memory usage from Docker's stats API is sampled instead, which misses spikes between samples. A failed
-/// sample is skipped and never affects the workload (R.2).
+/// Samples the working set of workload containers while they run or are paused, and keeps the highest
+/// sample per workload until its final status is reported. The working set is the memory in use minus the
+/// inactive file cache, which the kernel reclaims before it kills a container; <c>docker stats</c> shows
+/// the same. Unlike <c>memory.peak</c>, it doesn't count the cache of files a workload writes, but spikes
+/// between samples are missed. A sample is read from the container's cgroup on the host
+/// (<c>memory.current</c> and <c>memory.stat</c>), or from Docker's stats API where that can't be read
+/// (cgroup v1, no <see cref="PeakMemoryTrackerOptions.CgroupPath"/> mount). A failed sample is skipped and
+/// never affects the workload (R.2).
 /// </summary>
 public sealed class PeakMemoryTracker(
     IContainerOperations containers,
@@ -21,6 +22,10 @@ public sealed class PeakMemoryTracker(
     ILogger<PeakMemoryTracker> logger)
 {
     private const long BytesPerMegabyte = 1024 * 1024;
+    private const string InactiveFileStat = "inactive_file";
+
+    // What Docker's stats call inactive_file on cgroup v1.
+    private const string CgroupV1InactiveFileStat = "total_inactive_file";
 
     private readonly string _cgroupPath = options.Value.CgroupPath;
     private readonly TimeSpan _sampleInterval = TimeSpan.FromSeconds(options.Value.SampleIntervalSeconds);
@@ -65,38 +70,38 @@ public sealed class PeakMemoryTracker(
 
     private async Task<long?> SampleBytesAsync(string containerId, CancellationToken cancellationToken)
     {
-        if (ReadCgroupPeakBytes(containerId) is { } peakBytes)
+        if (ReadCgroupWorkingSetBytes(containerId) is { } workingSetBytes)
         {
-            return peakBytes;
+            return workingSetBytes;
         }
 
         if (Interlocked.Exchange(ref _statsFallbackLogged, 1) == 0)
         {
             logger.LogWarning(
-                "memory.peak isn't readable under {CgroupPath}; sampling Docker's memory usage instead, which misses peaks between samples",
+                "The memory of workload containers isn't readable under {CgroupPath}; sampling Docker's stats instead",
                 _cgroupPath);
         }
 
-        return await ReadStatsUsageBytesAsync(containerId, cancellationToken);
+        return await ReadStatsWorkingSetBytesAsync(containerId, cancellationToken);
     }
 
-    /// <returns>The container cgroup's memory.peak, or null if it can't be read.</returns>
-    private long? ReadCgroupPeakBytes(string containerId)
+    /// <returns>The container cgroup's memory.current minus its inactive_file, or null if it can't be read.</returns>
+    private long? ReadCgroupWorkingSetBytes(string containerId)
     {
         // The systemd cgroup driver's location first, then the cgroupfs driver's.
         string[] candidates =
         [
-            Path.Combine(_cgroupPath, "system.slice", $"docker-{containerId}.scope", "memory.peak"),
-            Path.Combine(_cgroupPath, "docker", containerId, "memory.peak"),
+            Path.Combine(_cgroupPath, "system.slice", $"docker-{containerId}.scope"),
+            Path.Combine(_cgroupPath, "docker", containerId),
         ];
 
-        foreach (var path in candidates)
+        foreach (var directory in candidates)
         {
             try
             {
-                if (long.TryParse(File.ReadAllText(path).Trim(), out var bytes))
+                if (long.TryParse(File.ReadAllText(Path.Combine(directory, "memory.current")).Trim(), out var currentBytes))
                 {
-                    return bytes;
+                    return WorkingSet(currentBytes, ReadInactiveFileBytes(Path.Combine(directory, "memory.stat")));
                 }
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -108,15 +113,32 @@ public sealed class PeakMemoryTracker(
         return null;
     }
 
-    /// <returns>The container's current memory usage from Docker's stats API, or null if it has none.</returns>
-    private async Task<long?> ReadStatsUsageBytesAsync(string containerId, CancellationToken cancellationToken)
+    /// <returns>The inactive_file line of memory.stat, or 0 if it has none.</returns>
+    private static long ReadInactiveFileBytes(string memoryStatPath)
+    {
+        var line = File.ReadLines(memoryStatPath).FirstOrDefault(candidate => candidate.StartsWith(InactiveFileStat + " ", StringComparison.Ordinal));
+        return long.TryParse(line?[(InactiveFileStat.Length + 1)..].Trim(), out var bytes) ? bytes : 0;
+    }
+
+    /// <returns>The container's working set from Docker's stats API, or null if it has no memory usage.</returns>
+    private async Task<long?> ReadStatsWorkingSetBytesAsync(string containerId, CancellationToken cancellationToken)
     {
         try
         {
             var recorder = new StatsRecorder();
             await containers.GetContainerStatsAsync(
                 containerId, new ContainerStatsParameters { Stream = false, OneShot = true }, recorder, cancellationToken);
-            return recorder.UsageBytes > 0 ? (long)recorder.UsageBytes : null;
+            var memory = recorder.Memory;
+            if (memory is null || memory.Usage == 0)
+            {
+                return null;
+            }
+
+            var stats = memory.Stats ?? new Dictionary<string, ulong>();
+            var inactiveFileBytes = stats.TryGetValue(InactiveFileStat, out var bytes) || stats.TryGetValue(CgroupV1InactiveFileStat, out bytes)
+                ? bytes
+                : 0;
+            return WorkingSet((long)memory.Usage, (long)inactiveFileBytes);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -124,6 +146,8 @@ public sealed class PeakMemoryTracker(
             return null;
         }
     }
+
+    private static long WorkingSet(long usageBytes, long inactiveFileBytes) => Math.Max(0, usageBytes - inactiveFileBytes);
 
     private sealed class PeakBytes
     {
@@ -150,12 +174,12 @@ public sealed class PeakMemoryTracker(
         }
     }
 
-    /// <summary>Keeps the reported usage. Reports synchronously, unlike Progress&lt;T&gt;, so it is set when
-    /// GetContainerStatsAsync returns.</summary>
+    /// <summary>Keeps the reported memory stats. Reports synchronously, unlike Progress&lt;T&gt;, so they are set
+    /// when GetContainerStatsAsync returns.</summary>
     private sealed class StatsRecorder : IProgress<ContainerStatsResponse>
     {
-        public ulong UsageBytes { get; private set; }
+        public MemoryStats? Memory { get; private set; }
 
-        public void Report(ContainerStatsResponse value) => UsageBytes = value.MemoryStats?.Usage ?? 0;
+        public void Report(ContainerStatsResponse value) => Memory = value.MemoryStats;
     }
 }

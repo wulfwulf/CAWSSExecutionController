@@ -444,7 +444,7 @@ public class DockerWorkloadExecutorTests
     {
         // Arrange
         using var cgroup = new TemporaryCgroupHierarchy();
-        cgroup.WriteMemoryPeak(ContainerId, $"{PeakMemoryMb * BytesPerMegabyte}");
+        cgroup.WriteMemory(ContainerId, PeakMemoryMb * BytesPerMegabyte, inactiveFileBytes: 0);
         var containers = new FakeContainerOperations
         {
             OnCreate = _ => new CreateContainerResponse { ID = ContainerId },
@@ -760,15 +760,14 @@ public class DockerWorkloadExecutorTests
         Assert.Equal(ContainerId, handle.ContainerId);
     }
 
-    /// <summary>After a restart of this service, an adopted container is measured again; memory.peak
-    /// covers its whole run.</summary>
+    /// <summary>After a restart of this service, an adopted container is measured again.</summary>
     [Fact]
     public async Task AdoptAsync_RunningContainerExits_ReportsItsPeakMemory()
     {
         // Arrange
         var workloadId = Guid.NewGuid();
         using var cgroup = new TemporaryCgroupHierarchy();
-        cgroup.WriteMemoryPeak(ContainerId, $"{PeakMemoryMb * BytesPerMegabyte}");
+        cgroup.WriteMemory(ContainerId, PeakMemoryMb * BytesPerMegabyte, inactiveFileBytes: 0);
         var containers = new FakeContainerOperations { OnWait = _ => new ContainerWaitResponse { StatusCode = 0 } };
         containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = RunningState });
         var executor = CreateExecutor(containers, cgroupPath: cgroup.CgroupPath);
@@ -1530,7 +1529,7 @@ public class DockerWorkloadExecutorTests
         // Arrange
         var workloadId = Guid.NewGuid();
         using var cgroup = new TemporaryCgroupHierarchy();
-        cgroup.WriteMemoryPeak(ContainerId, $"{PeakMemoryMb * BytesPerMegabyte}");
+        cgroup.WriteMemory(ContainerId, PeakMemoryMb * BytesPerMegabyte, inactiveFileBytes: 0);
         var containers = new FakeContainerOperations { OnCreate = _ => new CreateContainerResponse { ID = ContainerId } };
         var executor = CreateExecutor(containers, cgroupPath: cgroup.CgroupPath);
         var events = RecordEvents(executor);
