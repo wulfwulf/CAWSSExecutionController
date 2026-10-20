@@ -25,6 +25,9 @@ public sealed class FakeContainerOperations : IContainerOperations
     /// <summary>Unset by default, so WaitContainerAsync throws NotSupportedException.</summary>
     public Func<string, ContainerWaitResponse>? OnWait { get; set; }
 
+    /// <summary>Unset by default, so GetContainerStatsAsync throws NotSupportedException.</summary>
+    public Func<string, ContainerStatsResponse>? OnStats { get; set; }
+
     /// <summary>Unset by default, so ListContainersAsync returns the containers this fake knows.</summary>
     public Func<ContainersListParameters, IList<ContainerListResponse>>? OnList { get; set; }
 
@@ -155,8 +158,12 @@ public sealed class FakeContainerOperations : IContainerOperations
     public Task<Stream> GetContainerStatsAsync(string id, ContainerStatsParameters parameters, CancellationToken cancellationToken) =>
         throw new NotSupportedException();
 
-    public Task GetContainerStatsAsync(string id, ContainerStatsParameters parameters, IProgress<ContainerStatsResponse> progress, CancellationToken cancellationToken = default) =>
-        throw new NotSupportedException();
+    /// <summary>Reports one response, like a call with Stream false.</summary>
+    public Task GetContainerStatsAsync(string id, ContainerStatsParameters parameters, IProgress<ContainerStatsResponse> progress, CancellationToken cancellationToken = default)
+    {
+        progress.Report(OnStats is not null ? OnStats(id) : throw new NotSupportedException());
+        return Task.CompletedTask;
+    }
 
     public Task ResizeContainerTtyAsync(string id, ContainerResizeParameters parameters, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();

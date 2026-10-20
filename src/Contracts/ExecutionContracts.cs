@@ -7,7 +7,7 @@ public sealed record ExecutionWindow(DateTimeOffset StartUtc, DateTimeOffset End
 public sealed record StartCommand(
     Guid WorkloadId,
     string DockerImage,
-    int VCpu,
+    decimal VCpu,
     int RamMb,
     IReadOnlyList<ExecutionWindow> ExecutionWindows,
     string? OutputPath = null);
@@ -38,4 +38,5 @@ public sealed record StatusChangedEvent(
     string StatusCode,
     string StatusText,
     DateTimeOffset TimestampUtc,
-    decimal? ProgressPercent = null);
+    decimal? ProgressPercent = null,
+    int? PeakMemoryMb = null);

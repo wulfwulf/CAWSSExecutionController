@@ -27,6 +27,24 @@ public sealed class WorkloadArchiveTests : IDisposable
         Assert.Equal(record, found);
     }
 
+    /// <summary>A record saved before peak memory was measured still reads.</summary>
+    [Fact]
+    public async Task FindRecordAsync_RecordWithoutPeakMemory_ReturnsItWithoutPeakMemory()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        Directory.CreateDirectory(Path.GetDirectoryName(_archive.RecordPath(workloadId))!);
+        await File.WriteAllTextAsync(
+            _archive.RecordPath(workloadId),
+            $$"""{"workloadId":"{{workloadId}}","finishedAtUtc":"2026-10-07T12:00:00+00:00","statusCode":"{{StatusCode.Completed}}","statusText":"{{CompletedStatusText}}"}""");
+
+        // Act
+        var found = await _archive.Archive.FindRecordAsync(workloadId, CancellationToken.None);
+
+        // Assert
+        Assert.Null(found!.PeakMemoryMb);
+    }
+
     [Fact]
     public async Task FindRecordAsync_NothingSaved_ReturnsNull()
     {
