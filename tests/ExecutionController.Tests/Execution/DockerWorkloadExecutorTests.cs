@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using Contracts;
 using Docker.DotNet;
@@ -34,6 +35,8 @@ public class DockerWorkloadExecutorTests
     private const long KilledBySigtermExitCode = 143;
     private const int StartedBeforeBootHours = -3;
     private const int StartedAfterBootHours = 1;
+    private const long BytesPerMegabyte = 1024 * 1024;
+    private const int PeakMemoryMb = 640;
     private static readonly DateTimeOffset HostBootUtc = new(2026, 10, 7, 6, 0, 0, TimeSpan.Zero);
     private static readonly DateTimeOffset StartedBeforeBootUtc = HostBootUtc.AddHours(StartedBeforeBootHours);
     private static readonly DateTimeOffset StartedAfterBootUtc = HostBootUtc.AddHours(StartedAfterBootHours);
@@ -69,6 +72,27 @@ public class DockerWorkloadExecutorTests
 
         // Assert
         Assert.Equal(expectedWeight, created!.HostConfig.BlkioWeight);
+    }
+
+    /// <summary>A vCPU is a CPU-time quota (docker run --cpus), so it may be a fraction of a CPU.</summary>
+    [Theory]
+    [InlineData("0.1", 100_000_000L)]
+    [InlineData("0.5", 500_000_000L)]
+    [InlineData("1.5", 1_500_000_000L)]
+    [InlineData("2", 2_000_000_000L)]
+    [InlineData("0.3333333333", 333_333_333L)]
+    public async Task StartAsync_VCpu_SetsThatCpuQuota(string vCpu, long expectedNanoCpus)
+    {
+        // Arrange
+        CreateContainerParameters? created = null;
+        var executor = CreateExecutor(RecordingCreate(parameters => created = parameters));
+        var command = NewStartCommand(Guid.NewGuid()) with { VCpu = decimal.Parse(vCpu, CultureInfo.InvariantCulture) };
+
+        // Act
+        await executor.StartAsync(command, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(expectedNanoCpus, created!.HostConfig.NanoCPUs);
     }
 
     /// <summary>E.g. a kernel without Block I/O weight support: Docker discards the weight but runs the container.</summary>
@@ -412,6 +436,50 @@ public class DockerWorkloadExecutorTests
         Assert.Contains("137", Assert.Single(events, statusChangedEvent => statusChangedEvent.StatusCode == StatusCode.Failed).StatusText);
     }
 
+    /// <summary>The Backend API learns how much memory the run needed, whether it completed or failed.</summary>
+    [Theory]
+    [InlineData(0, StatusCode.Completed)]
+    [InlineData(1, StatusCode.Failed)]
+    public async Task StartAsync_ContainerExits_ReportsItsPeakMemoryWithTheFinalStatus(long exitCode, string expectedStatusCode)
+    {
+        // Arrange
+        using var cgroup = new TemporaryCgroupHierarchy();
+        cgroup.WriteMemory(ContainerId, PeakMemoryMb * BytesPerMegabyte, inactiveFileBytes: 0);
+        var containers = new FakeContainerOperations
+        {
+            OnCreate = _ => new CreateContainerResponse { ID = ContainerId },
+            OnWait = _ => new ContainerWaitResponse { StatusCode = exitCode },
+        };
+        var executor = CreateExecutor(containers, cgroupPath: cgroup.CgroupPath);
+        var events = RecordEvents(executor);
+
+        // Act
+        await executor.StartAsync(NewStartCommand(Guid.NewGuid()), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(PeakMemoryMb, Assert.Single(events, statusChangedEvent => statusChangedEvent.StatusCode == expectedStatusCode).PeakMemoryMb);
+    }
+
+    /// <summary>R.2: measuring memory never fails a workload.</summary>
+    [Fact]
+    public async Task StartAsync_MemoryCannotBeSampled_ReportsCompletedWithoutPeakMemory()
+    {
+        // Arrange
+        var containers = new FakeContainerOperations
+        {
+            OnCreate = _ => new CreateContainerResponse { ID = ContainerId },
+            OnWait = _ => new ContainerWaitResponse { StatusCode = 0 },
+        };
+        var executor = CreateExecutor(containers);
+        var events = RecordEvents(executor);
+
+        // Act
+        await executor.StartAsync(NewStartCommand(Guid.NewGuid()), CancellationToken.None);
+
+        // Assert
+        Assert.Null(Assert.Single(events, statusChangedEvent => statusChangedEvent.StatusCode == StatusCode.Completed).PeakMemoryMb);
+    }
+
     /// <summary>US 4.7: the output volume is named after the workload and labelled with its id.</summary>
     [Fact]
     public async Task StartAsync_Workload_CreatesItsLabelledOutputVolume()
@@ -692,6 +760,26 @@ public class DockerWorkloadExecutorTests
         Assert.Equal(ContainerId, handle.ContainerId);
     }
 
+    /// <summary>After a restart of this service, an adopted container is measured again.</summary>
+    [Fact]
+    public async Task AdoptAsync_RunningContainerExits_ReportsItsPeakMemory()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        using var cgroup = new TemporaryCgroupHierarchy();
+        cgroup.WriteMemory(ContainerId, PeakMemoryMb * BytesPerMegabyte, inactiveFileBytes: 0);
+        var containers = new FakeContainerOperations { OnWait = _ => new ContainerWaitResponse { StatusCode = 0 } };
+        containers.AddExisting(ContainerId, workloadId, new ContainerState { Status = RunningState });
+        var executor = CreateExecutor(containers, cgroupPath: cgroup.CgroupPath);
+        var events = RecordEvents(executor);
+
+        // Act
+        await executor.AdoptAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(PeakMemoryMb, Assert.Single(events, statusChangedEvent => statusChangedEvent.StatusCode == StatusCode.Completed).PeakMemoryMb);
+    }
+
     /// <summary>A container that exited on its own since the host booted finished.</summary>
     [Theory]
     [InlineData(0, StatusCode.Completed)]
@@ -970,6 +1058,24 @@ public class DockerWorkloadExecutorTests
         // Assert
         var reported = Assert.Single(events);
         Assert.Equal((StatusCode.Completed, record.FinishedAtUtc), (reported.StatusCode, reported.TimestampUtc));
+    }
+
+    /// <summary>R.3: a final status reported again carries the peak memory it was first sent with.</summary>
+    [Fact]
+    public async Task AdoptAsync_CleanedUpWorkloadWithPeakMemory_ReportsItAgain()
+    {
+        // Arrange
+        using var archive = new TemporaryWorkloadArchive();
+        var record = new WorkloadRecord(Guid.NewGuid(), DateTimeOffset.UtcNow.AddHours(-2), StatusCode.Completed, "Container exited on its own", PeakMemoryMb);
+        await archive.Archive.SaveRecordAsync(record, CancellationToken.None);
+        var executor = CreateExecutor(new FakeContainerOperations(), archive: archive.Archive);
+        var events = RecordEvents(executor);
+
+        // Act
+        await executor.AdoptAsync(NewStartCommand(record.WorkloadId), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(PeakMemoryMb, Assert.Single(events).PeakMemoryMb);
     }
 
     /// <summary>R.1: a finished workload is never run again, even if the Backend API still has it scheduled.</summary>
@@ -1417,11 +1523,30 @@ public class DockerWorkloadExecutorTests
         Assert.Single(events, statusChangedEvent => statusChangedEvent.StatusCode == StatusCode.Completed);
     }
 
+    [Fact]
+    public async Task StopAsync_SampledContainer_ReportsItsPeakMemoryWithCompleted()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        using var cgroup = new TemporaryCgroupHierarchy();
+        cgroup.WriteMemory(ContainerId, PeakMemoryMb * BytesPerMegabyte, inactiveFileBytes: 0);
+        var containers = new FakeContainerOperations { OnCreate = _ => new CreateContainerResponse { ID = ContainerId } };
+        var executor = CreateExecutor(containers, cgroupPath: cgroup.CgroupPath);
+        var events = RecordEvents(executor);
+        await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Act
+        await executor.StopAsync(workloadId, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(PeakMemoryMb, Assert.Single(events, statusChangedEvent => statusChangedEvent.StatusCode == StatusCode.Completed).PeakMemoryMb);
+    }
+
     private static DockerWorkloadExecutor CreateExecutor(
         FakeContainerOperations containers, int stopGraceSeconds = 10, FakeImageOperations? images = null,
         string? registryUrl = null, string? registryUsername = null, string? registryPassword = null,
         FakeVolumeOperations? volumes = null, ushort? blkioWeight = null, ILogger<DockerWorkloadExecutor>? logger = null,
-        int killedExitReportDelaySeconds = 0, WorkloadArchive? archive = null) =>
+        int killedExitReportDelaySeconds = 0, WorkloadArchive? archive = null, string? cgroupPath = null) =>
         new(containers,
             images ?? new FakeImageOperations(),
             volumes ?? new FakeVolumeOperations(),
@@ -1436,6 +1561,11 @@ public class DockerWorkloadExecutorTests
                 RegistryPassword = registryPassword,
             }),
             new HostBootTime(() => [$"btime {HostBootUtc.ToUnixTimeSeconds()}"]),
+            new PeakMemoryTracker(
+                containers,
+                TimeProvider.System,
+                Options.Create(new PeakMemoryTrackerOptions { CgroupPath = cgroupPath ?? Path.Combine(Path.GetTempPath(), $"no-cgroup-{Guid.NewGuid()}") }),
+                NullLogger<PeakMemoryTracker>.Instance),
             logger ?? NullLogger<DockerWorkloadExecutor>.Instance);
 
     /// <summary>An archive in a directory that is never created, so it holds nothing.</summary>

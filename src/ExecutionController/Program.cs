@@ -75,6 +75,16 @@ builder.Services.AddSingleton(sp => sp.GetRequiredService<IDockerClient>().Conta
 builder.Services.AddSingleton(serviceProvider => serviceProvider.GetRequiredService<IDockerClient>().Images);
 builder.Services.AddSingleton(serviceProvider => serviceProvider.GetRequiredService<IDockerClient>().Volumes);
 builder.Services.AddSingleton<HostBootTime>();
+
+builder.Services.Configure<PeakMemoryTrackerOptions>(options =>
+{
+    configuration.GetSection(PeakMemoryTrackerOptions.SectionName).Bind(options);
+    options.CgroupPath = configuration["HOST_CGROUP_PATH"] ?? options.CgroupPath;
+});
+builder.Services.AddOptions<PeakMemoryTrackerOptions>()
+    .Validate(options => options.SampleIntervalSeconds >= 1, "PeakMemoryTracker:SampleIntervalSeconds must be at least 1")
+    .ValidateOnStart();
+builder.Services.AddSingleton<PeakMemoryTracker>();
 builder.Services.AddSingleton<IWorkloadExecutor, DockerWorkloadExecutor>();
 builder.Services.AddSingleton<IWorkloadOutputStore, DockerWorkloadOutputStore>();
 

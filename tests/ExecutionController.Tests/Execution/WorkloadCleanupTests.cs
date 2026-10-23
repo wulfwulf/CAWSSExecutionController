@@ -83,6 +83,22 @@ public sealed class WorkloadCleanupTests : IDisposable
             await _archive.Archive.FindRecordAsync(workloadId, CancellationToken.None));
     }
 
+    /// <summary>R.3: a final status reported again carries the peak memory it was first sent with.</summary>
+    [Fact]
+    public async Task CleanUpAsync_FinishedWithPeakMemory_RecordsIt()
+    {
+        // Arrange
+        const int peakMemoryMb = 640;
+        var workloadId = AddExitedContainer();
+        var cleanup = CreateCleanup();
+
+        // Act
+        await cleanup.CleanUpAsync(Finished(workloadId) with { PeakMemoryMb = peakMemoryMb }, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(peakMemoryMb, (await _archive.Archive.FindRecordAsync(workloadId, CancellationToken.None))!.PeakMemoryMb);
+    }
+
     /// <summary>The logs are only in the container, so it stays until they can be saved.</summary>
     [Fact]
     public async Task CleanUpAsync_LogCannotBeSaved_KeepsTheContainer()

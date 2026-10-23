@@ -60,6 +60,29 @@ public sealed class WebSocketTransportAdapterTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask);
     }
 
+    /// <summary>The Backend API reads the peak memory as peakMemoryMb (contracts.md).</summary>
+    [Fact]
+    public async Task RunAsync_EventWithPeakMemory_SendsItAsPeakMemoryMb()
+    {
+        // Arrange
+        const int peakMemoryMb = 640;
+        await using var server = new LoopbackWebSocketServer();
+        var outbox = Channel.CreateUnbounded<StatusChangedEvent>();
+        await using var adapter = CreateAdapter(outbox, server.WsUrl);
+        await adapter.ConnectAsync(CancellationToken.None);
+        outbox.Writer.TryWrite(NewEvent(Guid.NewGuid(), StatusCode.Completed) with { PeakMemoryMb = peakMemoryMb });
+        using var cancellationTokenSource = new CancellationTokenSource();
+
+        // Act
+        var runTask = adapter.RunAsync(cancellationTokenSource.Token);
+        using var sent = JsonDocument.Parse(await server.ReceiveTextAsync(Timeout));
+
+        // Assert
+        Assert.Equal(peakMemoryMb, sent.RootElement.GetProperty("peakMemoryMb").GetInt32());
+        await cancellationTokenSource.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask);
+    }
+
     /// <summary>What was sent may be cleaned up, so the cleanup learns about it.</summary>
     [Fact]
     public async Task RunAsync_EventSent_ReportsItAsDelivered()

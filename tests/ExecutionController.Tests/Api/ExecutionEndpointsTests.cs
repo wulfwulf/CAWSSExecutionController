@@ -1,5 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Net.Mime;
+using System.Text;
 using Contracts;
 using ExecutionController.Api;
 using ExecutionController.Execution;
@@ -88,6 +90,27 @@ public sealed class ExecutionEndpointsTests : IAsyncDisposable
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         Assert.Equal(workloadId, (await response.Content.ReadFromJsonAsync<ExecutionHandle>())!.WorkloadId);
         Assert.Equal([workloadId], _executor.StartCalls.Select(command => command.WorkloadId));
+    }
+
+    /// <summary>A vCPU may be a fraction of a CPU.</summary>
+    [Fact]
+    public async Task Start_FractionalVCpu_PassesItToTheExecutor()
+    {
+        // Arrange
+        const decimal vCpu = 0.5m;
+        UseSecret(Secret);
+        var workloadId = Guid.NewGuid();
+        var windowStart = DateTimeOffset.UtcNow;
+        var body = $$"""
+            {"workloadId":"{{workloadId}}","dockerImage":"example/workload:latest","vCpu":0.5,"ramMb":512,
+             "executionWindows":[{"startUtc":"{{windowStart:O}}","endUtc":"{{windowStart.AddHours(1):O}}"}]}
+            """;
+
+        // Act
+        await _client.PostAsync(StartPath, new StringContent(body, Encoding.UTF8, MediaTypeNames.Application.Json));
+
+        // Assert
+        Assert.Equal(vCpu, Assert.Single(_executor.StartCalls).VCpu);
     }
 
     /// <summary>P.1: /start hands its windows to the scheduler, which pauses a workload started outside them.</summary>
