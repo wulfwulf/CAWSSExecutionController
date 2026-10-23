@@ -7,7 +7,7 @@ WORKDIR /app
 COPY run.py .
 
 # The system passes no parameters to a workload's container, so the size is baked in at build time and
-# must match the sizeHint the workload is created with ({ "epochs": ..., "datasetSizeSamples": ... }).
+# must match the fields the workload is created with (epochs, datasetSizeSamples).
 ARG EPOCHS=10
 ARG DATASET_SIZE_SAMPLES=50000
 ENV EPOCHS=${EPOCHS} \

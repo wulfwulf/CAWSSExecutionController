@@ -212,7 +212,7 @@ def main():
     _write_json(metrics, METRICS_PATH)
     result = {
         "workloadType": "ai-training",
-        "sizeHint": {"epochs": EPOCHS, "datasetSizeSamples": DATASET_SIZE_SAMPLES},
+        "fields": {"epochs": EPOCHS, "datasetSizeSamples": DATASET_SIZE_SAMPLES},
         "size": EPOCHS * DATASET_SIZE_SAMPLES,
         "batchSize": BATCH_SIZE,
         "threads": threads,

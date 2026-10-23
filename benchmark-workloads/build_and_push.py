@@ -4,7 +4,7 @@ Usage (after `docker login <registry>` with the credential from the web app's re
 
     python build_and_push.py --registry <host>:5443 --email <your login email>
 
-Prints the dockerImage and sizeHint to create each workload with. The variants of a workload share all
+Prints the dockerImage and fields to create each workload with. The variants of a workload share all
 layers, so only the first push of each uploads anything.
 """
 
@@ -50,7 +50,7 @@ def variants(registry, namespace):
             "image": f"{registry}/{namespace}/video-rendering:d{duration_seconds}-f{frame_rate}-{height}p",
             "buildArgs": {"DURATION_SECONDS": duration_seconds, "FRAME_RATE": frame_rate, "RESOLUTION": f"{width}x{height}"},
             "workloadType": "video-rendering",
-            "sizeHint": {"durationSeconds": duration_seconds, "frameRate": frame_rate, "width": width, "height": height},
+            "fields": {"durationSeconds": duration_seconds, "frameRate": frame_rate, "width": width, "height": height},
             # x264 needs ~500 MB at 1080p, ~850 MB at 1440p and the whole 1 GB at 4K.
             "ramMb": 512 if width * height <= 1280 * 720 else 1024,
         }
@@ -60,7 +60,7 @@ def variants(registry, namespace):
             "image": f"{registry}/{namespace}/ai-training:e{epochs}-n{dataset_size_samples}",
             "buildArgs": {"EPOCHS": epochs, "DATASET_SIZE_SAMPLES": dataset_size_samples},
             "workloadType": "ai-training",
-            "sizeHint": {"epochs": epochs, "datasetSizeSamples": dataset_size_samples},
+            "fields": {"epochs": epochs, "datasetSizeSamples": dataset_size_samples},
             "ramMb": 512,
         }
 
@@ -86,7 +86,7 @@ def main():
     print("\nCreate one workload per line (vCPU 2):")
     for variant in selected:
         print(f"{variant['workloadType']:16} {variant['image']}  RAM {variant['ramMb']} MB  "
-              f"sizeHint {json.dumps(variant['sizeHint'])}")
+              f"fields {json.dumps(variant['fields'])}")
 
 
 if __name__ == "__main__":

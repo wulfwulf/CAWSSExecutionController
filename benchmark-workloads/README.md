@@ -6,7 +6,7 @@ fixture next to the Execution Controller, not part of its image (its Dockerfile 
 
 | Folder | workloadType | What it does | Size the Estimator uses |
 |---|---|---|---|
-| `video-rendering/` | `video-rendering` | Renders synthetic video (`RESOLUTION`, 1280x720 by default) with ffmpeg/libx264 (preset medium, CRF 23, at most 2 Mbit/s per 720p's pixel count) | `durationSeconds` × `frameRate` × megapixels per frame |
+| `video-rendering/` | `video-rendering` | Renders synthetic video (`RESOLUTION`, 1280x720 by default) with ffmpeg/libx264 (preset medium, CRF 23, at most 2 Mbit/s per 720p's pixel count) | `durationSeconds` × `frameRate` (frames), compared only with renders at the same `width` × `height` |
 | `ai-training/` | `ai-training` | Trains a small CNN on CPU with PyTorch on a synthetic 10-class 32x32 image dataset | `epochs` × `datasetSizeSamples` |
 
 Both follow backend-api's `docs/architecture/workload-conventions.md`:
@@ -25,22 +25,22 @@ Both follow backend-api's `docs/architecture/workload-conventions.md`:
 
 The Backend API's `EstimatorAlgorithm`:
 
-- With fewer than 5 completed workloads of a type that have a sizeHint, it uses a static
-  minutes-per-size-unit formula (`EstimatorOptions.StaticFallbackMinutesPerSizeUnit`).
-- From 5 on, it uses the median of `actual runtime / size` over the last 100 completed ones, times
-  the new size.
+- It estimates from history only (backend-api CLAUDE.md §7): the median of `actual runtime / size` over
+  the last 100 completed workloads of the same type, times the new size, from the first matching run.
+  Without a matching run there is no estimate, and the workload runs straight away without pauses.
+- For video, only runs at the same resolution (`width` × `height`, required for every video) match, since
+  runtime per frame isn't proportional to the pixels (backend-api backlog #28).
 - The actual runtime is the time the container ran, excluding pauses, rounded to whole minutes.
-- A video's size counts megapixels: `width` and `height` in its sizeHint, 1280×720 when they're missing
-  (backend-api CLAUDE.md §7, backlog #14).
 
 Four consequences for calibration runs:
 
 1. **The size is baked into the image.** The system passes no parameters to a workload's container
    (the StartCommand carries only image, vCPU, RAM and output path), so each size is its own image tag,
-   built with `--build-arg`. The workload's sizeHint must match its tag, or the Estimator learns from
-   wrong numbers.
-2. **Use the same vCPU for every run.** The Estimator ignores vCPU, but runtime is roughly inversely
-   proportional to it. Use 2 vCPU, which the sizes below are chosen for.
+   built with `--build-arg`. The workload's fields (`durationSeconds`, `frameRate`, `width`, `height`, or
+   `epochs`, `datasetSizeSamples`) must match its tag, or the Estimator learns from wrong numbers.
+2. **Use the same vCPU for every run.** Until the parallel fraction `p` is measured (backend-api backlog
+   #23) the Estimator ignores vCPU, but runtime is roughly inversely proportional to it. Use 2 vCPU, which
+   the sizes below are chosen for.
 3. **Give a video enough RAM for its resolution.** x264 peaks at about 260 MB at 720p, 510 MB at 1080p,
    860 MB at 1440p and the whole 1 GB (the most a workload may have, P.3) at 4K; with less it slows
    down or is killed. The training peaks at about 260 MB.
@@ -74,14 +74,12 @@ Per resolution, 20/10/2026 (1 GB, 60 s at 24 fps; 30 s at 1440p and 15 s at 4K):
 | 1440p (2560×1440) | 3.69 | 0.042 | 856 MB |
 | 4K (3840×2160) | 8.29 | 0.059 | 1024 MB |
 
-Frames × megapixels fits 720p and 1080p well. At 1440p a pixel costs about 1.5× and at 4K about 2× as
-much, partly because x264 uses the whole 1 GB there; 480p's higher figure is mostly the few seconds of
-startup in a short run. Frames alone would have estimated a 4K render about 19× too short.
-
-The Estimator's static fallbacks (`EstimatorOptions.StaticFallbackMinutesPerSizeUnit`, used until a
-type has 5 completed runs) are set from the calibration runs: 0.00072 min per frame × megapixel
-(0.00066 min per 720p frame) and 0.000015 min per sample. Before that they were placeholders about 80×
-and 13× too high.
+The cost per pixel isn't constant: at 1440p a pixel costs about 1.5× and at 4K about 2× as much as at
+720p (partly because x264 uses the whole 1 GB there), and 480p costs more per pixel too (a fixed cost per
+frame). That's why the Estimator compares a video only with runs at its own resolution: over the 10
+calibration runs that estimated each run within 5.8 % on average, against 18.5 % for frames × megapixels
+and 150 % for frames across resolutions (backend-api backlog #28, which also says how many runs a type
+and resolution need).
 
 ## Calibration runs
 
@@ -89,7 +87,7 @@ and 13× too high.
 throughput above). The video tags end in the resolution's height; RAM is 512 MB up to 720p and
 1024 MB above.
 
-| video-rendering tag | sizeHint (`durationSeconds`, `frameRate`, `width`×`height`) | RAM |
+| video-rendering tag | `durationSeconds`, `frameRate`, `width`×`height` | RAM |
 |---|---|---|
 | `d600-f24-720p`, `d600-f30-720p`, `d900-f24-720p`, `d900-f30-720p` | 600/900 s, 24/30 fps, 1280×720 | 512 MB |
 | `d1200-f24-720p`, `d1200-f30-720p`, `d1800-f24-720p`, `d2400-f24-720p` | 1200-2400 s, 24/30 fps, 1280×720 | 512 MB |
@@ -98,7 +96,7 @@ throughput above). The video tags end in the resolution's height; RAM is 512 MB 
 | `d150-f24-1440p`, `d240-f24-1440p` | 150/240 s, 24 fps, 2560×1440 | 1024 MB |
 | `d60-f24-2160p`, `d90-f24-2160p` | 60/90 s, 24 fps, 3840×2160 | 1024 MB |
 
-| ai-training tag | sizeHint |
+| ai-training tag | `epochs` × `datasetSizeSamples` |
 |---|---|
 | `e5-n100000`, `e10-n50000` | 5 × 100 000, 10 × 50 000 |
 | `e10-n100000`, `e20-n50000` | 10 × 100 000, 20 × 50 000 |
@@ -112,17 +110,17 @@ throughput above). The video tags end in the resolution's height; RAM is 512 MB 
    python build_and_push.py --registry <PUBLIC_HOSTNAME>:5443 --email <your login email>
    ```
 
-   It prints the dockerImage, RAM and sizeHint for every variant. `--type video-rendering` or
+   It prints the dockerImage, RAM and fields for every variant. `--type video-rendering` or
    `--type ai-training` builds only one type, `--no-push` only builds.
-3. Create one workload per variant: its `dockerImage`, RAM and `sizeHint` from the output, its
+3. Create one workload per variant: its `dockerImage`, RAM and fields from the output, its
    workloadType and vCPU 2, and start it.
-   - Run them smallest first. The first 5 of a type are estimated with the static formula; from then
-     on the Estimator uses the rates measured by these runs.
+   - The first run of a type (and resolution) has no estimate and runs straight away; every later one is
+     estimated from the runs before it.
    - The Scheduler places a workload in the cheapest windows before its deadline, so a deadline a few
      hours out makes a run start soon.
    - A user can have 3 active workloads at a time, so the runs are spread over several batches.
-4. Compare each workload's actual and expected plan in the web app: the deviation should shrink once
-   the analogy method takes over.
+4. Compare each workload's actual and expected plan in the web app: the deviation should shrink as
+   history builds up.
 
 Output: about 15 MB per minute of 720p video, scaled by the pixel count (the bitrate cap is), so ≈2.4 GB
 for the eight 720p runs; a training run leaves under 1 MB. Like all output, it is deleted

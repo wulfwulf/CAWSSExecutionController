@@ -8,8 +8,7 @@ WORKDIR /app
 COPY run.py .
 
 # The system passes no parameters to a workload's container, so the size is baked in at build time and
-# must match the sizeHint the workload is created with
-# ({ "durationSeconds": ..., "frameRate": ..., "width": ..., "height": ... }).
+# must match the fields the workload is created with (durationSeconds, frameRate, width, height).
 ARG DURATION_SECONDS=600
 ARG FRAME_RATE=24
 ARG RESOLUTION=1280x720

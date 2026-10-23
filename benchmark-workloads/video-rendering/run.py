@@ -1,8 +1,8 @@
 """Benchmark workload for workloadType "video-rendering".
 
-Renders DURATION_SECONDS of synthetic RESOLUTION video at FRAME_RATE with ffmpeg/libx264, so its work
-is proportional to the Estimator's size for this type, durationSeconds x frameRate x megapixels per
-frame.
+Renders DURATION_SECONDS of synthetic RESOLUTION video at FRAME_RATE with ffmpeg/libx264, so at a given
+resolution its work is proportional to the Estimator's size for this type, durationSeconds x frameRate
+(the frames); the Estimator compares a video only with runs at the same resolution.
 The video is rendered in segments of SEGMENT_SECONDS; each finished segment in the output volume is
 the checkpoint, so a restarted container renders only the segments that are missing.
 """
@@ -24,7 +24,6 @@ DURATION_SECONDS = int(os.environ["DURATION_SECONDS"])
 FRAME_RATE = int(os.environ["FRAME_RATE"])
 RESOLUTION = os.environ.get("RESOLUTION", "1280x720")
 WIDTH, HEIGHT = (int(part) for part in RESOLUTION.split("x"))
-MEGAPIXELS = WIDTH * HEIGHT / 1_000_000
 PRESET = os.environ.get("PRESET", "medium")
 CRF = os.environ.get("CRF", "23")
 # Caps the bitrate: the noise is incompressible, and without a cap 1 minute of 720p is ~190 MB. "auto"
@@ -173,8 +172,8 @@ def main():
 
     result = {
         "workloadType": "video-rendering",
-        "sizeHint": {"durationSeconds": DURATION_SECONDS, "frameRate": FRAME_RATE, "width": WIDTH, "height": HEIGHT},
-        "size": round(TOTAL_FRAMES * MEGAPIXELS),
+        "fields": {"durationSeconds": DURATION_SECONDS, "frameRate": FRAME_RATE, "width": WIDTH, "height": HEIGHT},
+        "size": TOTAL_FRAMES,
         "resolution": RESOLUTION,
         "preset": PRESET,
         "crf": CRF,
