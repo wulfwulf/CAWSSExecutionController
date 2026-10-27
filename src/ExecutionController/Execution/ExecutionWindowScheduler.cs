@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using Contracts;
-using ExecutionController.Logging;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -30,7 +29,6 @@ public sealed class ExecutionWindowScheduler : BackgroundService
     private readonly IWorkloadExecutor _executor;
     private readonly TimeProvider _timeProvider;
     private readonly IWorkloadProgressReader _progressReader;
-    private readonly ILogRepository _logRepository;
     private readonly TimeSpan _overrunReportInterval;
     private readonly int _transitionAttempts;
     private readonly TimeSpan _transitionRetryDelay;
@@ -47,14 +45,12 @@ public sealed class ExecutionWindowScheduler : BackgroundService
         IWorkloadExecutor executor,
         TimeProvider timeProvider,
         IWorkloadProgressReader progressReader,
-        ILogRepository logRepository,
         IOptions<ExecutionWindowSchedulerOptions> options,
         ILogger<ExecutionWindowScheduler> logger)
     {
         _executor = executor;
         _timeProvider = timeProvider;
         _progressReader = progressReader;
-        _logRepository = logRepository;
         _overrunReportInterval = TimeSpan.FromSeconds(options.Value.OverrunReportIntervalSeconds);
         _transitionAttempts = Math.Max(1, options.Value.TransitionAttempts);
         _transitionRetryDelay = TimeSpan.FromSeconds(options.Value.TransitionRetryDelaySeconds);
@@ -217,25 +213,9 @@ public sealed class ExecutionWindowScheduler : BackgroundService
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            var message = $"{(shouldBeRunning ? "Resuming" : "Pausing")} the container failed (attempt {attempt} of {_transitionAttempts}); it is retried: {exception.Message}";
-            _logger.LogWarning(exception, "Workload {WorkloadId}: {Message}", workloadId, message);
-            await WriteLogAsync(workloadId, message);
+            _logger.LogWarning(exception, "{Transition} workload {WorkloadId}'s container failed (attempt {Attempt} of {Attempts}); it is retried",
+                shouldBeRunning ? "Resuming" : "Pausing", workloadId, attempt, _transitionAttempts);
             return false;
-        }
-    }
-
-    private async Task WriteLogAsync(Guid workloadId, string message)
-    {
-        try
-        {
-            await _logRepository.WriteAsync(
-                new LogEntry(workloadId.ToString(), _timeProvider.GetUtcNow(), LogSeverity.Warning, "execution-controller", message),
-                CancellationToken.None);
-        }
-        catch (Exception exception)
-        {
-            // R.2: a CouchDB failure must not stop the retries.
-            _logger.LogWarning(exception, "Failed to write a log entry for workload {WorkloadId}", workloadId);
         }
     }
 

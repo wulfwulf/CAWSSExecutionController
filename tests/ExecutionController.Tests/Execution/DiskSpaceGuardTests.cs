@@ -45,6 +45,36 @@ public class DiskSpaceGuardTests
     }
 
     [Fact]
+    public async Task CheckAsync_BelowTheMinimum_LogsTheRefusalAsAWarning()
+    {
+        // Arrange
+        var logger = new CapturingLogger<DiskSpaceGuard>();
+        var guard = CreateGuard(_ => 2 * Gigabyte, logger);
+
+        // Act
+        await guard.CheckAsync(CancellationToken.None);
+
+        // Assert
+        var (level, message) = Assert.Single(logger.Entries);
+        Assert.Equal(LogLevel.Warning, level);
+        Assert.Contains("Refusing a start: only 2.0 GB is free", message);
+    }
+
+    [Fact]
+    public async Task CheckAsync_EnoughFreeSpace_LogsNothing()
+    {
+        // Arrange
+        var logger = new CapturingLogger<DiskSpaceGuard>();
+        var guard = CreateGuard(_ => 10 * Gigabyte, logger);
+
+        // Act
+        await guard.CheckAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Empty(logger.Entries);
+    }
+
+    [Fact]
     public async Task CheckAsync_Always_ChecksTheConfiguredVolumesPath()
     {
         // Arrange

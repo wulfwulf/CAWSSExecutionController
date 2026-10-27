@@ -89,6 +89,9 @@ builder.Services.AddSingleton<IWorkloadExecutor, DockerWorkloadExecutor>();
 builder.Services.AddSingleton<IWorkloadOutputStore, DockerWorkloadOutputStore>();
 
 builder.Services.AddHttpClient<ILogRepository, CouchDbLogRepository>();
+builder.Services.AddSingleton<CouchDbLogQueue>();
+builder.Services.AddSingleton<ILoggerProvider, CouchDbLoggerProvider>();
+builder.Services.AddHostedService<CouchDbLogWriter>();
 
 builder.Services.Configure<ExecutionWindowSchedulerOptions>(o =>
     configuration.GetSection(ExecutionWindowSchedulerOptions.SectionName).Bind(o));
