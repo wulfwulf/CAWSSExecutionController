@@ -11,12 +11,19 @@ public sealed class FakeWorkloadOutputStore : IWorkloadOutputStore
     public Dictionary<Guid, string> Logs { get; } = [];
     public List<Guid> Lookups { get; } = [];
 
+    /// <summary>Workloads whose output writer throws <see cref="FailureMessage"/>.</summary>
+    public HashSet<Guid> FailingWorkloads { get; } = [];
+
+    public const string FailureMessage = "volume unreadable";
+
     public Task<ContentWriter?> FindOutputAsync(Guid workloadId, CancellationToken cancellationToken) =>
-        Task.FromResult(Find(Outputs, workloadId, (destination, bytes, _) =>
-        {
-            destination.Write(bytes);
-            return Task.CompletedTask;
-        }));
+        FailingWorkloads.Contains(workloadId)
+            ? Task.FromResult<ContentWriter?>((_, _) => throw new IOException(FailureMessage))
+            : Task.FromResult(Find(Outputs, workloadId, (destination, bytes, _) =>
+            {
+                destination.Write(bytes);
+                return Task.CompletedTask;
+            }));
 
     public Task<ContentWriter?> FindLogsAsync(Guid workloadId, CancellationToken cancellationToken) =>
         Task.FromResult(Find(Logs, workloadId, (destination, bytes, token) => destination.WriteAsync(bytes, token).AsTask()));

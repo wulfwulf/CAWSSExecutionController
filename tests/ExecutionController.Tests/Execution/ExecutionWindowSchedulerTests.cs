@@ -330,7 +330,7 @@ public sealed class ExecutionWindowSchedulerTests
         Assert.Empty(sut.Executor.ResumeCalls);
     }
 
-    /// <summary>A container that exits at once reports Completed before the start endpoint calls Register.</summary>
+    /// <summary>A container that exits at once reports Completed before WorkloadStarter calls Register.</summary>
     [Fact]
     public async Task Register_WorkloadCompletedBeforehand_NeverPausesOrResumesIt()
     {

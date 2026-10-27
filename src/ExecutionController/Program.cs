@@ -1,15 +1,11 @@
 using Docker.DotNet;
-using ExecutionController.Api;
 using ExecutionController.Execution;
 using ExecutionController.Logging;
 using ExecutionController.Transport;
 
-var builder = WebApplication.CreateBuilder(args);
+// No web server: all traffic goes over the WebSocket connection this service opens to the Backend API.
+var builder = Host.CreateApplicationBuilder(args);
 var configuration = builder.Configuration;
-
-var httpPort = configuration["HTTP_PORT"]
-    ?? throw new InvalidOperationException("HTTP_PORT is required");
-builder.WebHost.UseUrls($"http://0.0.0.0:{httpPort}");
 
 var sharedSecret = configuration["EXECUTION_CONTROLLER_SHARED_SECRET"]
     ?? throw new InvalidOperationException("EXECUTION_CONTROLLER_SHARED_SECRET is required");
@@ -109,13 +105,9 @@ builder.Services.AddSingleton<IWorkloadProgressReader, ContainerLogProgressReade
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<ExecutionWindowScheduler>();
+builder.Services.AddSingleton<WorkloadStarter>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ExecutionWindowScheduler>());
 builder.Services.AddHostedService<ExecutionControllerHostedService>();
 builder.Services.AddHostedService<WorkloadCleanup>();
 
-var app = builder.Build();
-
-app.MapExecutionEndpoints(sharedSecret);
-app.MapWorkloadOutputEndpoints(sharedSecret);
-
-app.Run();
+builder.Build().Run();

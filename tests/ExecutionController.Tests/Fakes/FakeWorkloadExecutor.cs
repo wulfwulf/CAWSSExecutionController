@@ -57,10 +57,13 @@ public sealed class FakeWorkloadExecutor : IWorkloadExecutor
         return FailingResumeCount-- > 0 ? throw new InvalidOperationException("simulated resume failure") : Task.CompletedTask;
     }
 
+    /// <summary>When set, StopAsync completes only with this task.</summary>
+    public Task? StopGate { get; set; }
+
     public Task StopAsync(Guid workloadId, CancellationToken cancellationToken)
     {
         StopCalls.Add(workloadId);
-        return Task.CompletedTask;
+        return StopGate ?? Task.CompletedTask;
     }
 
     public void RaiseStatusChanged(StatusChangedEvent e) => StatusChanged?.Invoke(this, e);

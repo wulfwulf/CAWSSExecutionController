@@ -1,8 +1,10 @@
 # Execution Controller
 
-ASP.NET Core service for the Cost-Aware Workload Scheduling System. Instantiates workloads with an
-output volume each, follows their computed execution plan, reports status back to Backend API, and
-serves each workload's output and logs to Backend API. Moved into its own repository 16/09/2026 for independent scaling — see the main project's
+.NET service (generic host, no web server) for the Cost-Aware Workload Scheduling System. Instantiates
+workloads with an output volume each, follows their computed execution plan, reports status back to
+Backend API, and serves each workload's output and logs to Backend API, all over one WebSocket
+connection it opens to Backend API. The project keeps the Web SDK, which brings the hosting libraries
+with the ASP.NET Core shared framework; the Worker SDK would need them as a new NuGet package. Moved into its own repository 16/09/2026 for independent scaling — see the main project's
 `backend-api` repo for the authoritative spec.
 
 **Read `../backend-api/CLAUDE.md` before doing any work here** — it is the single source of truth for
@@ -21,7 +23,7 @@ src/Contracts/             Vendored copy of backend-api/contracts — the shared
                             (StartCommand, StatusChangedEvent, etc.) exchanged with Backend API.
                             No cross-repo package feed exists, so this is a manual copy, not a
                             reference — keep both copies identical by hand when either changes.
-tests/ExecutionController.Tests/  xUnit tests, mirroring src/ExecutionController/ (Api/, Execution/,
+tests/ExecutionController.Tests/  xUnit tests, mirroring src/ExecutionController/ (Execution/,
                                  Logging/, Transport/)
 ```
 

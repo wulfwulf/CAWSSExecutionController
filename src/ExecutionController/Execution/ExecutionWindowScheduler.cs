@@ -72,7 +72,7 @@ public sealed class ExecutionWindowScheduler : BackgroundService
         var merged = MergeWindows(windows);
 
         // Keeps a status already reported: a container that exits at once can report Completed/Failed
-        // before the start endpoint calls Register, and a duplicate Register must not reset a paused one.
+        // before WorkloadStarter calls Register, and a duplicate Register must not reset a paused one.
         _statusByWorkload.TryAdd(workloadId, StatusCode.Running);
 
         var cts = CancellationTokenSource.CreateLinkedTokenSource(_stoppingToken);
@@ -218,6 +218,9 @@ public sealed class ExecutionWindowScheduler : BackgroundService
             return false;
         }
     }
+
+    /// <summary>Whether a window loop runs for the workload.</summary>
+    internal bool IsRegistered(Guid workloadId) => _loopsByWorkload.ContainsKey(workloadId);
 
     private void OnStatusChanged(object? sender, StatusChangedEvent e)
     {
