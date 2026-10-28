@@ -153,7 +153,7 @@ public sealed class ExecutionControllerHostedServiceTests
         // Arrange
         var logger = new CapturingLogger();
         var executor = new FakeWorkloadExecutor();
-        _ = CreateService(executor, UnreachableUrl, logRepository: new ThrowingLogRepository(), logger: logger);
+        _ = CreateService(executor, UnreachableUrl, logRepository: new FakeLogRepository { Failure = new HttpRequestException("CouchDB unreachable") }, logger: logger);
 
         // Act
         var exception = Record.Exception(() => executor.RaiseStatusChanged(NewEvent(Guid.NewGuid(), StatusCode.Failed)));
@@ -223,12 +223,6 @@ public sealed class ExecutionControllerHostedServiceTests
             logRepository ?? new FakeLogRepository(),
             NullLoggerFactory.Instance,
             logger ?? NullLogger<ExecutionControllerHostedService>.Instance);
-
-    private sealed class ThrowingLogRepository : ILogRepository
-    {
-        public Task WriteAsync(LogEntry entry, CancellationToken cancellationToken) =>
-            Task.FromException(new HttpRequestException("CouchDB unreachable"));
-    }
 
     private sealed class CapturingLogger : ILogger<ExecutionControllerHostedService>
     {

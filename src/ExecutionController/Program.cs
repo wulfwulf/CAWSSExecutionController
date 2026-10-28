@@ -63,6 +63,16 @@ builder.Services.Configure<CouchDbOptions>(o =>
     o.Password = configuration["COUCHDB_PASSWORD"] ?? throw new InvalidOperationException("COUCHDB_PASSWORD is required");
     o.DatabaseName = configuration["COUCHDB_DATABASE_NAME"] ?? o.DatabaseName;
 });
+builder.Services.Configure<LogRetentionOptions>(options =>
+{
+    configuration.GetSection(LogRetentionOptions.SectionName).Bind(options);
+    options.RetentionDays = configuration.GetValue("LOG_RETENTION_DAYS", options.RetentionDays);
+});
+builder.Services.AddOptions<LogRetentionOptions>()
+    .Validate(options => options.RetentionDays >= 1, "LOG_RETENTION_DAYS must be at least 1")
+    .Validate(options => options.SweepIntervalHours >= 1, "LogRetention:SweepIntervalHours must be at least 1")
+    .ValidateOnStart();
+builder.Services.AddHostedService<LogRetention>();
 
 // DOCKER_HOST is optional; Docker.DotNet defaults to the local socket.
 var dockerHost = configuration["DOCKER_HOST"];

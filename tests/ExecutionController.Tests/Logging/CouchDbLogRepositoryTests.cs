@@ -11,6 +11,7 @@ namespace ExecutionController.Tests.Logging;
 public class CouchDbLogRepositoryTests
 {
     private const string DatabaseName = "execution_logs_execution_controller";
+    private static readonly DateTimeOffset Cutoff = new(2026, 9, 27, 12, 0, 0, TimeSpan.Zero);
 
     [Fact]
     public void Constructor_Options_SetsBaseAddressAndBasicAuth()
@@ -102,6 +103,197 @@ public class CouchDbLogRepositoryTests
 
         // Assert
         Assert.Null(exception);
+    }
+
+    [Fact]
+    public async Task DeleteOlderThanAsync_OldEntries_FindsThemBeforeTheCutoffAndDeletesThem()
+    {
+        // Arrange
+        var couchDb = new FakeCouchDb(BatchOf(2));
+        var repository = CreateRepository(couchDb.Handler);
+
+        // Act
+        var deletedCount = await repository.DeleteOlderThanAsync(Cutoff, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(2, deletedCount);
+        Assert.Contains("\"$lt\":\"2026-09-27T12:00:00Z\"", couchDb.FindBodies.Single());
+        Assert.Equal(
+            "{\"docs\":[{\"_id\":\"doc-0\",\"_rev\":\"1-a\",\"_deleted\":true},{\"_id\":\"doc-1\",\"_rev\":\"1-a\",\"_deleted\":true}]}",
+            couchDb.BulkBodies.Single());
+    }
+
+    [Fact]
+    public async Task DeleteOlderThanAsync_FirstCall_CreatesTheDatabaseAndTheTimestampIndexFirst()
+    {
+        // Arrange
+        var couchDb = new FakeCouchDb();
+        var repository = CreateRepository(couchDb.Handler);
+
+        // Act
+        await repository.DeleteOlderThanAsync(Cutoff, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(
+            ["PUT /" + DatabaseName, "POST /" + DatabaseName + "/_index", "POST /" + DatabaseName + "/_find"],
+            couchDb.Handler.Requests.Select(request => $"{request.Method} {request.RequestUri!.AbsolutePath}"));
+    }
+
+    [Fact]
+    public async Task DeleteOlderThanAsync_SecondCall_DoesNotCreateTheIndexAgain()
+    {
+        // Arrange
+        var couchDb = new FakeCouchDb();
+        var repository = CreateRepository(couchDb.Handler);
+        await repository.DeleteOlderThanAsync(Cutoff, CancellationToken.None);
+
+        // Act
+        await repository.DeleteOlderThanAsync(Cutoff, CancellationToken.None);
+
+        // Assert
+        Assert.Single(couchDb.Handler.Requests, request => request.RequestUri!.AbsolutePath.EndsWith("/_index", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task DeleteOlderThanAsync_FullBatch_FindsAgainUntilAPartialBatch()
+    {
+        // Arrange
+        var couchDb = new FakeCouchDb(BatchOf(CouchDbLogRepository.DeleteBatchSize), BatchOf(3));
+        var repository = CreateRepository(couchDb.Handler);
+
+        // Act
+        var deletedCount = await repository.DeleteOlderThanAsync(Cutoff, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(CouchDbLogRepository.DeleteBatchSize + 3, deletedCount);
+        Assert.Equal(2, couchDb.FindBodies.Count);
+    }
+
+    /// <summary>Documents CouchDB refuses to delete would be found again forever.</summary>
+    [Fact]
+    public async Task DeleteOlderThanAsync_FullBatchNoneDeleted_Stops()
+    {
+        // Arrange
+        var couchDb = new FakeCouchDb(BatchOf(CouchDbLogRepository.DeleteBatchSize)) { DeletionsSucceed = false };
+        var repository = CreateRepository(couchDb.Handler);
+
+        // Act
+        var deletedCount = await repository.DeleteOlderThanAsync(Cutoff, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(0, deletedCount);
+        Assert.Single(couchDb.FindBodies);
+    }
+
+    [Theory]
+    [InlineData("/_index")]
+    [InlineData("/_find")]
+    [InlineData("/_bulk_docs")]
+    public async Task DeleteOlderThanAsync_RequestFails_ReturnsWhatWasDeletedWithoutThrowing(string failingPath)
+    {
+        // Arrange
+        var couchDb = new FakeCouchDb(BatchOf(1)) { FailingPath = failingPath };
+        var repository = CreateRepository(couchDb.Handler);
+
+        // Act
+        var deletedCount = await repository.DeleteOlderThanAsync(Cutoff, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(0, deletedCount);
+    }
+
+    [Fact]
+    public async Task DeleteOlderThanAsync_EmptyResponseBodies_DeletesNothing()
+    {
+        // Arrange
+        var couchDb = new FakeCouchDb(BatchOf(1)) { NullBodies = true };
+        var repository = CreateRepository(couchDb.Handler);
+
+        // Act
+        var deletedCount = await repository.DeleteOlderThanAsync(Cutoff, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(0, deletedCount);
+    }
+
+    [Fact]
+    public async Task DeleteOlderThanAsync_Cancelled_Throws()
+    {
+        // Arrange
+        var repository = CreateRepository(new FakeCouchDb().Handler);
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+
+        // Act
+        var act = () => repository.DeleteOlderThanAsync(Cutoff, cancelled.Token);
+
+        // Assert
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(act);
+    }
+
+    private static string[] BatchOf(int count) => Enumerable.Range(0, count).Select(index => $"doc-{index}").ToArray();
+
+    /// <summary>Answers the database PUT, the index POST, each _find with the next of the given batches
+    /// (document ids; none once they run out) and each _bulk_docs.</summary>
+    private sealed class FakeCouchDb
+    {
+        private readonly Queue<string[]> _batches;
+
+        public FakeCouchDb(params string[][] batches)
+        {
+            _batches = new Queue<string[]>(batches);
+            Handler = new FakeHttpMessageHandler { OnSend = Respond };
+        }
+
+        public FakeHttpMessageHandler Handler { get; }
+
+        public List<string> FindBodies { get; } = [];
+
+        public List<string> BulkBodies { get; } = [];
+
+        public bool DeletionsSucceed { get; init; } = true;
+
+        /// <summary>Requests to a path ending with this answer 500.</summary>
+        public string? FailingPath { get; init; }
+
+        /// <summary>_find and _bulk_docs answer with a JSON null.</summary>
+        public bool NullBodies { get; init; }
+
+        private HttpResponseMessage Respond(HttpRequestMessage request)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (FailingPath is not null && path.EndsWith(FailingPath, StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.InternalServerError);
+            }
+
+            var body = request.Content is null ? string.Empty : request.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            return path switch
+            {
+                _ when path.EndsWith("/_find", StringComparison.Ordinal) => Find(body),
+                _ when path.EndsWith("/_bulk_docs", StringComparison.Ordinal) => Bulk(body),
+                _ => new HttpResponseMessage(HttpStatusCode.Created),
+            };
+        }
+
+        private HttpResponseMessage Find(string body)
+        {
+            FindBodies.Add(body);
+            var ids = _batches.TryDequeue(out var batch) ? batch : [];
+            var docs = string.Join(",", ids.Select(id => $"{{\"_id\":\"{id}\",\"_rev\":\"1-a\"}}"));
+            return Json(NullBodies ? "null" : $"{{\"docs\":[{docs}]}}");
+        }
+
+        private HttpResponseMessage Bulk(string body)
+        {
+            BulkBodies.Add(body);
+            var count = System.Text.Json.JsonDocument.Parse(body).RootElement.GetProperty("docs").GetArrayLength();
+            var results = string.Join(",", Enumerable.Repeat(DeletionsSucceed ? "{\"ok\":true}" : "{\"error\":\"conflict\"}", count));
+            return Json(NullBodies ? "null" : $"[{results}]");
+        }
+
+        private static HttpResponseMessage Json(string json) =>
+            new(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
     }
 
     private static CouchDbOptions NewOptions() => new()

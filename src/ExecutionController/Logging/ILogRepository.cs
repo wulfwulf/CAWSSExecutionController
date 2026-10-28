@@ -21,4 +21,8 @@ public static class LogSeverity
 public interface ILogRepository
 {
     Task WriteAsync(LogEntry entry, CancellationToken cancellationToken);
+
+    /// <summary>Deletes every entry with a timestamp before <paramref name="cutoff"/>.</summary>
+    /// <returns>How many entries were deleted.</returns>
+    Task<int> DeleteOlderThanAsync(DateTimeOffset cutoff, CancellationToken cancellationToken);
 }
