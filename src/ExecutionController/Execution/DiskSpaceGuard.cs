@@ -43,11 +43,16 @@ public sealed class DiskSpaceGuard
         }
 
         var availableGigabytes = availableBytes / BytesPerGigabyte;
-        return availableGigabytes < _options.MinimumFreeGigabytes
-            ? new DiskSpaceRefusal(
-                FreeSpaceUnknown: false,
-                $"Only {availableGigabytes:0.0} GB is free for output volumes; at least {_options.MinimumFreeGigabytes:0.#} GB is required to start a workload.")
-            : null;
+        if (availableGigabytes >= _options.MinimumFreeGigabytes)
+        {
+            return null;
+        }
+
+        _logger.LogWarning("Refusing a start: only {AvailableGigabytes:0.0} GB is free at {VolumesPath}, below the {MinimumFreeGigabytes} GB required",
+            availableGigabytes, _options.VolumesPath, _options.MinimumFreeGigabytes);
+        return new DiskSpaceRefusal(
+            FreeSpaceUnknown: false,
+            $"Only {availableGigabytes:0.0} GB is free for output volumes; at least {_options.MinimumFreeGigabytes:0.#} GB is required to start a workload.");
     }
 
     /// <returns>The free bytes at VolumesPath, or null if every attempt to read them failed.</returns>

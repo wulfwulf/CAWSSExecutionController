@@ -1,6 +1,6 @@
 namespace ExecutionController.Execution;
 
-/// <summary>Writes content to a destination such as an HTTP response body.</summary>
+/// <summary>Writes content to a destination stream.</summary>
 public delegate Task ContentWriter(Stream destination, CancellationToken cancellationToken);
 
 /// <summary>What a workload leaves behind (US 4.7): the files in its output volume, and its container's

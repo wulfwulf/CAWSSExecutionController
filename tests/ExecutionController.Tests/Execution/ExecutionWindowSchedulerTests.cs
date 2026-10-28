@@ -1,7 +1,7 @@
 using Contracts;
 using ExecutionController.Execution;
-using ExecutionController.Logging;
 using ExecutionController.Tests.Fakes;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using StatusCode = Contracts.StatusCode;
@@ -330,7 +330,7 @@ public sealed class ExecutionWindowSchedulerTests
         Assert.Empty(sut.Executor.ResumeCalls);
     }
 
-    /// <summary>A container that exits at once reports Completed before the start endpoint calls Register.</summary>
+    /// <summary>A container that exits at once reports Completed before WorkloadStarter calls Register.</summary>
     [Fact]
     public async Task Register_WorkloadCompletedBeforehand_NeverPausesOrResumesIt()
     {
@@ -561,28 +561,9 @@ public sealed class ExecutionWindowSchedulerTests
         await Task.Delay(SettleDelay);
 
         // Assert
-        var entry = Assert.Single(sut.LogRepository.WrittenEntries);
-        Assert.Equal(workloadId.ToString(), entry.WorkloadId);
-        Assert.Equal(LogSeverity.Warning, entry.Level);
-        Assert.Contains($"attempt 1 of {TransitionAttempts}", entry.Message);
-    }
-
-    /// <summary>R.2: a CouchDB failure must not stop the retries.</summary>
-    [Fact]
-    public async Task Register_LoggingAFailedPauseFails_StillRetries()
-    {
-        // Arrange
-        var sut = CreateSut();
-        sut.LogRepository.Failure = new HttpRequestException("CouchDB unreachable");
-        sut.Executor.FailingPauseCount = 1;
-        sut.Scheduler.Register(Guid.NewGuid(), [new ExecutionWindow(Epoch.AddHours(1), Epoch.AddHours(2))]);
-        await Task.Delay(SettleDelay);
-
-        // Act
-        await AdvanceAsync(sut.Clock, TransitionRetryDelay);
-
-        // Assert
-        Assert.Equal(2, sut.Executor.PauseCalls.Count);
+        var (level, message) = Assert.Single(sut.Logger.Entries);
+        Assert.Equal(LogLevel.Warning, level);
+        Assert.Equal($"Pausing workload {workloadId}'s container failed (attempt 1 of {TransitionAttempts}); it is retried", message);
     }
 
     /// <summary>StopAsync returns promptly even while a loop sleeps on a long delay.</summary>
@@ -629,19 +610,20 @@ public sealed class ExecutionWindowSchedulerTests
         Assert.Empty(sut.Executor.ResumeCalls);
     }
 
-    private sealed record Sut(ExecutionWindowScheduler Scheduler, FakeWorkloadExecutor Executor, ManualTimeProvider Clock, FakeLogRepository LogRepository);
+    private sealed record Sut(
+        ExecutionWindowScheduler Scheduler, FakeWorkloadExecutor Executor, ManualTimeProvider Clock, CapturingLogger<ExecutionWindowScheduler> Logger);
 
     private static Sut CreateSut(FakeWorkloadProgressReader? progressReader = null)
     {
         var executor = new FakeWorkloadExecutor();
         var clock = new ManualTimeProvider(Epoch);
-        var logRepository = new FakeLogRepository();
-        return new Sut(CreateScheduler(executor, clock, progressReader ?? new FakeWorkloadProgressReader(), logRepository), executor, clock, logRepository);
+        var logger = new CapturingLogger<ExecutionWindowScheduler>();
+        return new Sut(CreateScheduler(executor, clock, progressReader ?? new FakeWorkloadProgressReader(), logger), executor, clock, logger);
     }
 
     private static ExecutionWindowScheduler CreateScheduler(
-        IWorkloadExecutor executor, ManualTimeProvider clock, FakeWorkloadProgressReader progressReader, FakeLogRepository? logRepository = null) =>
-        new(executor, clock, progressReader, logRepository ?? new FakeLogRepository(),
+        IWorkloadExecutor executor, ManualTimeProvider clock, FakeWorkloadProgressReader progressReader, ILogger<ExecutionWindowScheduler>? logger = null) =>
+        new(executor, clock, progressReader,
             Options.Create(new ExecutionWindowSchedulerOptions
             {
                 OverrunReportIntervalSeconds = (int)OverrunReportInterval.TotalSeconds,
@@ -649,7 +631,7 @@ public sealed class ExecutionWindowSchedulerTests
                 TransitionRetryDelaySeconds = (int)TransitionRetryDelay.TotalSeconds,
                 TransitionRetryIntervalSeconds = (int)TransitionRetryInterval.TotalSeconds,
             }),
-            NullLogger<ExecutionWindowScheduler>.Instance);
+            logger ?? NullLogger<ExecutionWindowScheduler>.Instance);
 
     /// <summary>Lets the first series of attempts run to its end: the first attempt fails at once, the
     /// others after the doubling retry delays.</summary>

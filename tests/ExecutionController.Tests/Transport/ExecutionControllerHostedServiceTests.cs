@@ -83,6 +83,29 @@ public sealed class ExecutionControllerHostedServiceTests
         Assert.False(service.ExecuteTask.IsFaulted);
     }
 
+    /// <summary>Requests from the Backend API arrive over the same connection the events go out on.</summary>
+    [Fact]
+    public async Task StartAsync_StopRequestFromBackendApi_StopsTheWorkloadAndRepliesAccepted()
+    {
+        // Arrange
+        var executor = new FakeWorkloadExecutor();
+        await using var server = new LoopbackWebSocketServer();
+        var service = CreateService(executor, server.WsUrl);
+        var workloadId = Guid.NewGuid();
+        var requestId = Guid.NewGuid();
+        await service.StartAsync(CancellationToken.None);
+
+        // Act
+        await server.SendTextAsync(
+            JsonSerializer.Serialize(new ExecutionMessage(ExecutionMessageType.Stop, requestId, WorkloadId: workloadId), JsonOptions), Timeout);
+        var reply = JsonSerializer.Deserialize<ExecutionMessage>(await server.ReceiveTextAsync(Timeout), JsonOptions)!;
+        await service.StopAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal((requestId, ExecutionReplyResult.Accepted), (reply.RequestId!.Value, reply.Result));
+        Assert.Equal([workloadId], executor.StopCalls);
+    }
+
     [Fact]
     public async Task StopAsync_RightAfterStart_CompletesWithoutConnecting()
     {
@@ -153,7 +176,7 @@ public sealed class ExecutionControllerHostedServiceTests
         // Arrange
         var logger = new CapturingLogger();
         var executor = new FakeWorkloadExecutor();
-        _ = CreateService(executor, UnreachableUrl, logRepository: new ThrowingLogRepository(), logger: logger);
+        _ = CreateService(executor, UnreachableUrl, logRepository: new FakeLogRepository { Failure = new HttpRequestException("CouchDB unreachable") }, logger: logger);
 
         // Act
         var exception = Record.Exception(() => executor.RaiseStatusChanged(NewEvent(Guid.NewGuid(), StatusCode.Failed)));
@@ -191,7 +214,7 @@ public sealed class ExecutionControllerHostedServiceTests
     private static StatusChangedEvent NewEvent(Guid workloadId, string statusCode) =>
         new(workloadId, statusCode, statusCode, DateTimeOffset.UtcNow);
 
-    private static StatusChangedEvent Deserialize(string json) => JsonSerializer.Deserialize<StatusChangedEvent>(json, JsonOptions)!;
+    private static StatusChangedEvent Deserialize(string json) => JsonSerializer.Deserialize<ExecutionMessage>(json, JsonOptions)!.Event!;
 
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
@@ -204,7 +227,6 @@ public sealed class ExecutionControllerHostedServiceTests
 
     private static ExecutionWindowScheduler CreateScheduler(FakeWorkloadExecutor executor, FakeWorkloadProgressReader progressReader) =>
         new(executor, TimeProvider.System, progressReader,
-            new FakeLogRepository(),
             Options.Create(new ExecutionWindowSchedulerOptions()),
             NullLogger<ExecutionWindowScheduler>.Instance);
 
@@ -212,8 +234,17 @@ public sealed class ExecutionControllerHostedServiceTests
         FakeWorkloadExecutor executor, string backendWebSocketUrl,
         ILogRepository? logRepository = null, ExecutionWindowScheduler? scheduler = null,
         ILogger<ExecutionControllerHostedService>? logger = null) =>
+        CreateService(executor, backendWebSocketUrl, scheduler ?? CreateScheduler(executor, new FakeWorkloadProgressReader()), logRepository, logger);
+
+    private static ExecutionControllerHostedService CreateService(
+        FakeWorkloadExecutor executor, string backendWebSocketUrl, ExecutionWindowScheduler scheduler,
+        ILogRepository? logRepository, ILogger<ExecutionControllerHostedService>? logger) =>
         new(executor,
-            scheduler ?? CreateScheduler(executor, new FakeWorkloadProgressReader()),
+            scheduler,
+            new WorkloadStarter(
+                executor, scheduler,
+                new DiskSpaceGuard(Options.Create(new DiskSpaceGuardOptions()), NullLogger<DiskSpaceGuard>.Instance, _ => long.MaxValue)),
+            new FakeWorkloadOutputStore(),
             new StatusDelivery(),
             Options.Create(new WebSocketTransportOptions
             {
@@ -224,12 +255,6 @@ public sealed class ExecutionControllerHostedServiceTests
             logRepository ?? new FakeLogRepository(),
             NullLoggerFactory.Instance,
             logger ?? NullLogger<ExecutionControllerHostedService>.Instance);
-
-    private sealed class ThrowingLogRepository : ILogRepository
-    {
-        public Task WriteAsync(LogEntry entry, CancellationToken cancellationToken) =>
-            Task.FromException(new HttpRequestException("CouchDB unreachable"));
-    }
 
     private sealed class CapturingLogger : ILogger<ExecutionControllerHostedService>
     {

@@ -10,13 +10,14 @@ namespace ExecutionController.Tests.Fakes;
 /// <summary>
 /// Minimal loopback WebSocket server standing in for Backend API's hub.
 ///
-/// One receive loop feeds text messages into a channel for <see cref="ReceiveTextAsync"/> and completes
-/// the close handshake when the client initiates one.
+/// One receive loop feeds text messages into a channel for <see cref="ReceiveTextAsync"/>, binary ones into
+/// one for <see cref="ReceiveBinaryAsync"/>, and completes the close handshake when the client initiates one.
 /// </summary>
 public sealed class LoopbackWebSocketServer : IAsyncDisposable
 {
     private readonly HttpListener _listener = new();
     private readonly Channel<string> _receivedText = Channel.CreateUnbounded<string>();
+    private readonly Channel<byte[]> _receivedBinary = Channel.CreateUnbounded<byte[]>();
     private readonly TaskCompletionSource<WebSocket> _connected = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task _acceptLoopTask;
     private Task? _receiveLoopTask;
@@ -69,14 +70,28 @@ public sealed class LoopbackWebSocketServer : IAsyncDisposable
         {
             while (socket.State == WebSocketState.Open)
             {
-                var result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), CancellationToken.None);
+                using var message = new MemoryStream();
+                WebSocketReceiveResult result;
+                do
+                {
+                    result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), CancellationToken.None);
+                    message.Write(buffer, 0, result.Count);
+                } while (!result.EndOfMessage && result.MessageType != WebSocketMessageType.Close);
+
                 if (result.MessageType == WebSocketMessageType.Close)
                 {
                     await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
                     break;
                 }
 
-                _receivedText.Writer.TryWrite(Encoding.UTF8.GetString(buffer, 0, result.Count));
+                if (result.MessageType == WebSocketMessageType.Binary)
+                {
+                    _receivedBinary.Writer.TryWrite(message.ToArray());
+                }
+                else
+                {
+                    _receivedText.Writer.TryWrite(Encoding.UTF8.GetString(message.ToArray()));
+                }
             }
         }
         catch (WebSocketException)
@@ -86,6 +101,7 @@ public sealed class LoopbackWebSocketServer : IAsyncDisposable
         finally
         {
             _receivedText.Writer.TryComplete();
+            _receivedBinary.Writer.TryComplete();
         }
     }
 
@@ -107,6 +123,21 @@ public sealed class LoopbackWebSocketServer : IAsyncDisposable
         await WaitForConnectionAsync(timeout);
         using var timeoutCts = new CancellationTokenSource(timeout);
         return await _receivedText.Reader.ReadAsync(timeoutCts.Token);
+    }
+
+    /// <summary>Waits for a connection and then reads exactly one binary message off it.</summary>
+    public async Task<byte[]> ReceiveBinaryAsync(TimeSpan timeout)
+    {
+        await WaitForConnectionAsync(timeout);
+        using var timeoutCts = new CancellationTokenSource(timeout);
+        return await _receivedBinary.Reader.ReadAsync(timeoutCts.Token);
+    }
+
+    /// <summary>Waits for a connection and sends one text message to the client.</summary>
+    public async Task SendTextAsync(string text, TimeSpan timeout)
+    {
+        var socket = await WaitForConnectionAsync(timeout);
+        await socket.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, endOfMessage: true, CancellationToken.None);
     }
 
     /// <summary>

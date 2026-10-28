@@ -78,7 +78,7 @@ public sealed class WebSocketTransportAdapterTests
         using var sent = JsonDocument.Parse(await server.ReceiveTextAsync(Timeout));
 
         // Assert
-        Assert.Equal(peakMemoryMb, sent.RootElement.GetProperty("peakMemoryMb").GetInt32());
+        Assert.Equal(peakMemoryMb, sent.RootElement.GetProperty("event").GetProperty("peakMemoryMb").GetInt32());
         await cancellationTokenSource.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask);
     }
@@ -210,6 +210,109 @@ public sealed class WebSocketTransportAdapterTests
     }
 
     [Fact]
+    public async Task RunAsync_RequestFromBackendApi_SendsTheReply()
+    {
+        // Arrange
+        var executor = new FakeWorkloadExecutor();
+        await using var server = new LoopbackWebSocketServer();
+        await using var adapter = CreateAdapter(Channel.CreateUnbounded<StatusChangedEvent>(), server.WsUrl, executor: executor);
+        await adapter.ConnectAsync(CancellationToken.None);
+        using var cancellationTokenSource = new CancellationTokenSource();
+        var runTask = adapter.RunAsync(cancellationTokenSource.Token);
+        var requestId = Guid.NewGuid();
+
+        // Act
+        await server.SendTextAsync(Serialize(new ExecutionMessage(ExecutionMessageType.Stop, requestId, WorkloadId: Guid.NewGuid())), Timeout);
+        var reply = DeserializeMessage(await server.ReceiveTextAsync(Timeout));
+
+        // Assert
+        Assert.Equal(new ExecutionMessage(ExecutionMessageType.Reply, requestId, Result: ExecutionReplyResult.Accepted), reply);
+        await cancellationTokenSource.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask);
+    }
+
+    /// <summary>A download's chunks go out as binary messages, each starting with the request's id.</summary>
+    [Fact]
+    public async Task RunAsync_ReadRequestForAnOpenDownload_SendsTheChunkAsBinary()
+    {
+        // Arrange
+        const string content = "zip bytes";
+        var workloadId = Guid.NewGuid();
+        var outputStore = new FakeWorkloadOutputStore();
+        outputStore.Outputs[workloadId] = content;
+        await using var server = new LoopbackWebSocketServer();
+        await using var adapter = CreateAdapter(Channel.CreateUnbounded<StatusChangedEvent>(), server.WsUrl, outputStore: outputStore);
+        await adapter.ConnectAsync(CancellationToken.None);
+        using var cancellationTokenSource = new CancellationTokenSource();
+        var runTask = adapter.RunAsync(cancellationTokenSource.Token);
+        var requestId = Guid.NewGuid();
+        await server.SendTextAsync(Serialize(new ExecutionMessage(ExecutionMessageType.Output, requestId, WorkloadId: workloadId)), Timeout);
+        await server.ReceiveTextAsync(Timeout);
+
+        // Act
+        await server.SendTextAsync(Serialize(new ExecutionMessage(ExecutionMessageType.Read, requestId)), Timeout);
+        var chunk = await server.ReceiveBinaryAsync(Timeout);
+
+        // Assert
+        Assert.True(ExecutionChunk.TryDecode(chunk, out var chunkRequestId, out var data));
+        Assert.Equal((requestId, content), (chunkRequestId, System.Text.Encoding.UTF8.GetString(data.Span)));
+        await cancellationTokenSource.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask);
+    }
+
+    /// <summary>R.2: a message that isn't a request, or one that gets no answer, doesn't end the connection.</summary>
+    [Theory]
+    [InlineData("{not json")]
+    [InlineData("null")]
+    [InlineData("{\"type\":\"cancel\",\"requestId\":\"6f9619ff-8b86-d011-b42d-00cf4fc964ff\"}")]
+    public async Task RunAsync_MessageWithoutAnAnswer_GoesOnAnsweringTheNextRequest(string message)
+    {
+        // Arrange
+        await using var server = new LoopbackWebSocketServer();
+        await using var adapter = CreateAdapter(Channel.CreateUnbounded<StatusChangedEvent>(), server.WsUrl);
+        await adapter.ConnectAsync(CancellationToken.None);
+        using var cancellationTokenSource = new CancellationTokenSource();
+        var runTask = adapter.RunAsync(cancellationTokenSource.Token);
+        var requestId = Guid.NewGuid();
+        await server.SendTextAsync(message, Timeout);
+
+        // Act
+        await server.SendTextAsync(Serialize(new ExecutionMessage(ExecutionMessageType.Stop, requestId, WorkloadId: Guid.NewGuid())), Timeout);
+        var reply = DeserializeMessage(await server.ReceiveTextAsync(Timeout));
+
+        // Assert
+        Assert.Equal(requestId, reply.RequestId);
+        await cancellationTokenSource.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask);
+    }
+
+    /// <summary>A request that finishes after its connection is gone only logs that its answer was lost.</summary>
+    [Fact]
+    public async Task RunAsync_RequestFinishesAfterTheConnectionWasDisposed_LogsAWarning()
+    {
+        // Arrange
+        var stopGate = new TaskCompletionSource();
+        var executor = new FakeWorkloadExecutor { StopGate = stopGate.Task };
+        var logger = new CapturingLogger();
+        await using var server = new LoopbackWebSocketServer();
+        var adapter = CreateAdapter(Channel.CreateUnbounded<StatusChangedEvent>(), server.WsUrl, logger: logger, executor: executor);
+        await adapter.ConnectAsync(CancellationToken.None);
+        var runTask = adapter.RunAsync(CancellationToken.None);
+        await server.SendTextAsync(Serialize(new ExecutionMessage(ExecutionMessageType.Stop, Guid.NewGuid(), WorkloadId: Guid.NewGuid())), Timeout);
+        await WaitUntilAsync(() => executor.StopCalls.Count == 1);
+        server.DropConnection();
+        await runTask.WaitAsync(Timeout);
+        await adapter.DisposeAsync();
+
+        // Act
+        stopGate.SetResult();
+        await WaitUntilAsync(() => logger.Entries.Count(entry => entry.Exception is ObjectDisposedException or WebSocketException) > 1);
+
+        // Assert
+        Assert.Contains(logger.Entries, entry => entry.Level == LogLevel.Warning && entry.Exception is ObjectDisposedException or WebSocketException);
+    }
+
+    [Fact]
     public async Task DisposeAsync_NeverConnected_DoesNotThrow()
     {
         // Arrange
@@ -242,9 +345,11 @@ public sealed class WebSocketTransportAdapterTests
 
     private static WebSocketTransportAdapter CreateAdapter(
         Channel<StatusChangedEvent> outbox, string webSocketUrl, string secret = "shared-secret",
-        StatusDelivery? statusDelivery = null, ILogger<WebSocketTransportAdapter>? logger = null) =>
+        StatusDelivery? statusDelivery = null, ILogger<WebSocketTransportAdapter>? logger = null,
+        FakeWorkloadExecutor? executor = null, FakeWorkloadOutputStore? outputStore = null) =>
         new(outbox.Reader,
             statusDelivery ?? new StatusDelivery(),
+            CreateRequestHandler(executor ?? new FakeWorkloadExecutor(), outputStore ?? new FakeWorkloadOutputStore()),
             Options.Create(new WebSocketTransportOptions { BackendWebSocketUrl = webSocketUrl, SharedSecret = secret }),
             logger ?? NullLogger<WebSocketTransportAdapter>.Instance);
 
@@ -260,8 +365,23 @@ public sealed class WebSocketTransportAdapterTests
     private static StatusChangedEvent NewEvent(Guid workloadId, string statusCode) =>
         new(workloadId, statusCode, statusCode, DateTimeOffset.UtcNow);
 
-    private static StatusChangedEvent Deserialize(string json) =>
-        JsonSerializer.Deserialize<StatusChangedEvent>(json, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+    private static ExecutionRequestHandler CreateRequestHandler(FakeWorkloadExecutor executor, FakeWorkloadOutputStore outputStore) =>
+        new(new WorkloadStarter(
+                executor,
+                new ExecutionWindowScheduler(executor, TimeProvider.System, new FakeWorkloadProgressReader(),
+                    Options.Create(new ExecutionWindowSchedulerOptions()), NullLogger<ExecutionWindowScheduler>.Instance),
+                new DiskSpaceGuard(Options.Create(new DiskSpaceGuardOptions()), NullLogger<DiskSpaceGuard>.Instance, _ => long.MaxValue)),
+            executor,
+            outputStore,
+            NullLogger<ExecutionRequestHandler>.Instance);
+
+    private static StatusChangedEvent Deserialize(string json) => DeserializeMessage(json).Event!;
+
+    private static ExecutionMessage DeserializeMessage(string json) => JsonSerializer.Deserialize<ExecutionMessage>(json, JsonOptions)!;
+
+    private static string Serialize(ExecutionMessage message) => JsonSerializer.Serialize(message, JsonOptions);
+
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     private sealed class CapturingLogger : ILogger<WebSocketTransportAdapter>
     {

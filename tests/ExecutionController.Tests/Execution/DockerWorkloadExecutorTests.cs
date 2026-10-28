@@ -901,7 +901,7 @@ public class DockerWorkloadExecutorTests
         Assert.Equal(RestartedStatusText, running.StatusText);
     }
 
-    /// <summary>The handle's container id makes the start endpoint register the windows again, so a workload
+    /// <summary>The handle's container id makes WorkloadStarter register the windows again, so a workload
     /// started again outside its windows is paused at once.</summary>
     [Fact]
     public async Task StartAsync_InterruptedContainer_ReturnsItsHandle()

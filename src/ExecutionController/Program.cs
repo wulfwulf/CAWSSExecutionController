@@ -1,15 +1,11 @@
 using Docker.DotNet;
-using ExecutionController.Api;
 using ExecutionController.Execution;
 using ExecutionController.Logging;
 using ExecutionController.Transport;
 
-var builder = WebApplication.CreateBuilder(args);
+// No web server: all traffic goes over the WebSocket connection this service opens to the Backend API.
+var builder = Host.CreateApplicationBuilder(args);
 var configuration = builder.Configuration;
-
-var httpPort = configuration["HTTP_PORT"]
-    ?? throw new InvalidOperationException("HTTP_PORT is required");
-builder.WebHost.UseUrls($"http://0.0.0.0:{httpPort}");
 
 var sharedSecret = configuration["EXECUTION_CONTROLLER_SHARED_SECRET"]
     ?? throw new InvalidOperationException("EXECUTION_CONTROLLER_SHARED_SECRET is required");
@@ -63,6 +59,16 @@ builder.Services.Configure<CouchDbOptions>(o =>
     o.Password = configuration["COUCHDB_PASSWORD"] ?? throw new InvalidOperationException("COUCHDB_PASSWORD is required");
     o.DatabaseName = configuration["COUCHDB_DATABASE_NAME"] ?? o.DatabaseName;
 });
+builder.Services.Configure<LogRetentionOptions>(options =>
+{
+    configuration.GetSection(LogRetentionOptions.SectionName).Bind(options);
+    options.RetentionDays = configuration.GetValue("LOG_RETENTION_DAYS", options.RetentionDays);
+});
+builder.Services.AddOptions<LogRetentionOptions>()
+    .Validate(options => options.RetentionDays >= 1, "LOG_RETENTION_DAYS must be at least 1")
+    .Validate(options => options.SweepIntervalHours >= 1, "LogRetention:SweepIntervalHours must be at least 1")
+    .ValidateOnStart();
+builder.Services.AddHostedService<LogRetention>();
 
 // DOCKER_HOST is optional; Docker.DotNet defaults to the local socket.
 var dockerHost = configuration["DOCKER_HOST"];
@@ -89,6 +95,9 @@ builder.Services.AddSingleton<IWorkloadExecutor, DockerWorkloadExecutor>();
 builder.Services.AddSingleton<IWorkloadOutputStore, DockerWorkloadOutputStore>();
 
 builder.Services.AddHttpClient<ILogRepository, CouchDbLogRepository>();
+builder.Services.AddSingleton<CouchDbLogQueue>();
+builder.Services.AddSingleton<ILoggerProvider, CouchDbLoggerProvider>();
+builder.Services.AddHostedService<CouchDbLogWriter>();
 
 builder.Services.Configure<ExecutionWindowSchedulerOptions>(o =>
     configuration.GetSection(ExecutionWindowSchedulerOptions.SectionName).Bind(o));
@@ -96,13 +105,9 @@ builder.Services.AddSingleton<IWorkloadProgressReader, ContainerLogProgressReade
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<ExecutionWindowScheduler>();
+builder.Services.AddSingleton<WorkloadStarter>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ExecutionWindowScheduler>());
 builder.Services.AddHostedService<ExecutionControllerHostedService>();
 builder.Services.AddHostedService<WorkloadCleanup>();
 
-var app = builder.Build();
-
-app.MapExecutionEndpoints(sharedSecret);
-app.MapWorkloadOutputEndpoints(sharedSecret);
-
-app.Run();
+builder.Build().Run();

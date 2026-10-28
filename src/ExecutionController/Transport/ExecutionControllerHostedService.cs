@@ -9,12 +9,15 @@ using Microsoft.Extensions.Options;
 namespace ExecutionController.Transport;
 
 /// <summary>
-/// Owns the WebSocket connection: connects with backoff, relays events and reconnects on disconnect.
-/// Also owns the StatusChangedEvent outbox, which outlives each connection, so events raised while
-/// Backend API is unreachable are delivered in order later. Commands arrive via the REST API.
+/// Owns the WebSocket connection, the only link to the Backend API: connects with backoff, relays events,
+/// answers requests and reconnects on disconnect. Also owns the StatusChangedEvent outbox, which outlives each
+/// connection, so events raised while Backend API is unreachable are delivered in order later.
 /// </summary>
 public sealed class ExecutionControllerHostedService : BackgroundService
 {
+    private readonly IWorkloadExecutor _executor;
+    private readonly WorkloadStarter _workloadStarter;
+    private readonly IWorkloadOutputStore _outputStore;
     private readonly IOptions<WebSocketTransportOptions> _options;
     private readonly StatusDelivery _statusDelivery;
     private readonly ILogRepository _logRepository;
@@ -25,12 +28,17 @@ public sealed class ExecutionControllerHostedService : BackgroundService
     public ExecutionControllerHostedService(
         IWorkloadExecutor executor,
         ExecutionWindowScheduler scheduler,
+        WorkloadStarter workloadStarter,
+        IWorkloadOutputStore outputStore,
         StatusDelivery statusDelivery,
         IOptions<WebSocketTransportOptions> options,
         ILogRepository logRepository,
         ILoggerFactory loggerFactory,
         ILogger<ExecutionControllerHostedService> logger)
     {
+        _executor = executor;
+        _workloadStarter = workloadStarter;
+        _outputStore = outputStore;
         _options = options;
         _statusDelivery = statusDelivery;
         _logRepository = logRepository;
@@ -44,8 +52,10 @@ public sealed class ExecutionControllerHostedService : BackgroundService
     {
         while (!stoppingToken.IsCancellationRequested)
         {
+            var requestHandler = new ExecutionRequestHandler(
+                _workloadStarter, _executor, _outputStore, _loggerFactory.CreateLogger<ExecutionRequestHandler>());
             await using var adapter = new WebSocketTransportAdapter(
-                _outbox.Reader, _statusDelivery, _options, _loggerFactory.CreateLogger<WebSocketTransportAdapter>());
+                _outbox.Reader, _statusDelivery, requestHandler, _options, _loggerFactory.CreateLogger<WebSocketTransportAdapter>());
 
             try
             {
