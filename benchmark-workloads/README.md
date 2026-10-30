@@ -38,11 +38,11 @@ Four consequences for calibration runs:
    (the StartCommand carries only image, vCPU, RAM and output path), so each size is its own image tag,
    built with `--build-arg`. The workload's fields (`durationSeconds`, `frameRate`, `width`, `height`, or
    `epochs`, `datasetSizeSamples`) must match its tag, or the Estimator learns from wrong numbers.
-2. **Use the same vCPU for every run.** Until the parallel fraction `p` is measured (backend-api backlog
-   #23) the Estimator ignores vCPU, but runtime is roughly inversely proportional to it. Use 2 vCPU, which
-   the sizes below are chosen for.
+2. **Calibrate each vCPU separately.** vCPU is 1 or 2, and the Estimator only compares a workload with
+   runs at the same vCPU (backend-api decision log, 30/10/2026), so every vCPU needs its own history.
+   The sizes below are chosen for 2 vCPU; at 1 vCPU a run takes about 1.5× as long.
 3. **Give a video enough RAM for its resolution.** x264 peaks at about 260 MB at 720p, 510 MB at 1080p,
-   860 MB at 1440p and the whole 1 GB (the most a workload may have, P.3) at 4K; with less it slows
+   860 MB at 1440p and 1.9-2 GB at 4K, at the 2 GB a workload may have (P.3); with less it slows
    down or is killed. The training peaks at about 260 MB.
 4. **Runs should take minutes, not seconds.** Rounding to whole minutes makes a 2-minute run up to 25 %
    off; the sizes below take 7-40 minutes.
