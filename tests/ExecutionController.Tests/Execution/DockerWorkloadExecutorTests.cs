@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Net;
 using Contracts;
 using Docker.DotNet;
@@ -74,19 +73,16 @@ public class DockerWorkloadExecutorTests
         Assert.Equal(expectedWeight, created!.HostConfig.BlkioWeight);
     }
 
-    /// <summary>A vCPU is a CPU-time quota (docker run --cpus), so it may be a fraction of a CPU.</summary>
+    /// <summary>A vCPU is a CPU-time quota (docker run --cpus), not dedicated cores.</summary>
     [Theory]
-    [InlineData("0.1", 100_000_000L)]
-    [InlineData("0.5", 500_000_000L)]
-    [InlineData("1.5", 1_500_000_000L)]
-    [InlineData("2", 2_000_000_000L)]
-    [InlineData("0.3333333333", 333_333_333L)]
-    public async Task StartAsync_VCpu_SetsThatCpuQuota(string vCpu, long expectedNanoCpus)
+    [InlineData(1, 1_000_000_000L)]
+    [InlineData(2, 2_000_000_000L)]
+    public async Task StartAsync_VCpu_SetsThatCpuQuota(int vCpu, long expectedNanoCpus)
     {
         // Arrange
         CreateContainerParameters? created = null;
         var executor = CreateExecutor(RecordingCreate(parameters => created = parameters));
-        var command = NewStartCommand(Guid.NewGuid()) with { VCpu = decimal.Parse(vCpu, CultureInfo.InvariantCulture) };
+        var command = NewStartCommand(Guid.NewGuid()) with { VCpu = vCpu };
 
         // Act
         await executor.StartAsync(command, CancellationToken.None);

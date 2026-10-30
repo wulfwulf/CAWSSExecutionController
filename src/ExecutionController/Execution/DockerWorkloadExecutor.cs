@@ -134,8 +134,8 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
                     Labels = new Dictionary<string, string> { [WorkloadContainerLookup.WorkloadIdLabel] = command.WorkloadId.ToString() },
                     HostConfig = new HostConfig
                     {
-                        // A CPU-time quota (docker run --cpus), which may be a fraction of a CPU.
-                        NanoCPUs = (long)Math.Round(command.VCpu * 1_000_000_000m),
+                        // A CPU-time quota (docker run --cpus), not dedicated cores.
+                        NanoCPUs = command.VCpu * 1_000_000_000L,
                         Memory = command.RamMb * 1024L * 1024L,
                         RestartPolicy = new RestartPolicy { Name = RestartPolicyKind.No },
                         BlkioWeight = _options.BlkioWeight,
@@ -321,9 +321,9 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
                 cancellationToken);
             error = progress.Error;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            error = ex.Message;
+            error = exception.Message;
         }
 
         if (error is not null)

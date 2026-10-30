@@ -313,6 +313,6 @@ public sealed class ExecutionRequestHandlerTests
 
     private static ExecutionMessage StartRequest(Guid requestId, Guid workloadId, int startsInHours = 0) =>
         new(ExecutionMessageType.Start, requestId, Command: new StartCommand(
-            workloadId, "example/workload:latest", VCpu: 0.5m, RamMb: 512,
+            workloadId, "example/workload:latest", VCpu: 1, RamMb: 512,
             ExecutionWindows: [new ExecutionWindow(DateTimeOffset.UtcNow.AddHours(startsInHours), DateTimeOffset.UtcNow.AddHours(startsInHours + 1))]));
 }

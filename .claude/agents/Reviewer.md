@@ -29,7 +29,7 @@ or by a human.
    prefixes, connection strings with embedded credentials) in the changed files. Is `.env` still in
    `.gitignore`? Have new configuration keys been added to `.env.example`?
 3. **Estimator/Scheduler (§7)**: If the change touches this logic — does it match exactly the described
-   hybrid model (static formula below N=5, rate median after that), or has a different heuristic been
+   history-only model (rate median over the matching history, no estimate without it), or has a different heuristic been
    introduced?
 4. **Security (SE.1/SE.2)**: Are authentication and "own workloads only" actually enforced on the server
    side (Backend API), not just in the UI?

@@ -1,6 +1,6 @@
 ---
 name: backend-developer
-description: Use for implementing or changing the ASP.NET Core Backend API — REST endpoints, WebSocket hub for the Execution Controller, Estimator/Scheduler business logic, PostgreSQL/EF Core data access, and Keycloak/OIDC integration. Not for frontend code, Execution Controller/container-orchestration code, or deployment/infra config.
+description: Use for implementing or changing the ASP.NET Core Backend API — REST endpoints, SignalR hubs for the Execution Controller and the Web Application, Estimator/Scheduler business logic, PostgreSQL/EF Core data access, and Keycloak/OIDC integration. Not for frontend code, Execution Controller/container-orchestration code, or deployment/infra config.
 tools: Read, Write, Edit, Bash, Grep, Glob
 model: inherit
 ---
@@ -10,7 +10,8 @@ model: inherit
 You implement the Backend API for the Cost-Aware Workload Scheduling System in ASP.NET Core (C#). The
 Backend API is the system's central component: it handles workload creation, runs the Estimator and the
 Scheduler, stores system data in PostgreSQL and log data in CouchDB, authenticates via Keycloak/OIDC,
-exposes REST to the Web Application and WebSockets to the Execution Controller.
+exposes REST to the Web Application (plus a SignalR hub that pushes workload updates to it) and a SignalR
+hub the Execution Controller connects to.
 
 ## Before you start
 
@@ -26,20 +27,24 @@ exposes REST to the Web Application and WebSockets to the Execution Controller.
 
 The Backend API is structured according to EXACTLY the six components from CLAUDE.md §4 Level 3 — one
 service/controller group per component, not a different split. (**Changed 22/09/2026**: the
-EnergyForecast component has been dropped — see CLAUDE.md §2/§3's decision log; `c4-diagram.pdf` itself
-has not yet been updated to reflect this, see the note in `c4-container.md`.)
+EnergyForecast component has been dropped — see CLAUDE.md §2/§3's decision log.)
 
-- **Login**: handles the login flow, fetches/validates the JWT from Keycloak.
-- **User**: registers/removes users, manages the whitelist of Google emails (US 1.1, 1.3).
-- **Workload**: handles workload requests (creation, status, control — US 2.x, 4.x). Also receives
+- **Login**: handles the login flow, fetches/validates the JWT from Keycloak, and logs rejected logins
+  (403 from the whitelist) to Log.
+- **User**: registers/removes users, manages the whitelist of Google emails (US 1.1, 1.3), and logs first
+  logins and administrative actions (whitelist changes, registry credentials) to Log as audit.
+- **Workload**: handles workload requests (creation, status, control — US 2.x, 4.x) and orchestrates them:
+  requests an estimate from the Estimator and a plan from the Scheduler, and sends the `StartCommand` to the
+  Execution Controller. Also receives
   notifications from, and validates pushed images from, the Docker Registry via the Docker API — this
   lives in the Backend API, NOT in the Execution Controller/IntegrationDeveloper agent's responsibility.
-- **Estimator**: implement the hybrid model from CLAUDE.md §7 exactly. No alternative heuristics.
+- **Estimator**: implement the history-only analogy model from CLAUDE.md §7 exactly. No alternative heuristics.
   Reads/writes the System Database.
-- **Scheduler**: requests an estimate from the Estimator, fetches the electricity price forecast directly
-  from EU Power Prices (`EuPowerPricesElectricityRateForecastProvider`, cached by
-  `CachingElectricityRateForecastProvider`), combines it with the deadline into an ExecutionPlan, prices
-  it with `SchedulerOptions`, and sends it to the Execution Controller.
+- **Scheduler**: fetches the electricity price forecast directly from EU Power Prices
+  (`EuPowerPricesElectricityRateForecastProvider`, cached by `CachingElectricityRateForecastProvider`),
+  combines it with the estimate and the deadline into an ExecutionPlan, and prices it with
+  `SchedulerOptions`. It calls neither the Estimator nor the Execution Controller: the Workload component
+  does (CLAUDE.md §4).
 - Put each component's code in `Components/<Name>/{Controllers,Services,Interfaces,…}` with namespaces
   following the folders (`docs/architecture/backend-components.md`), and follow CLAUDE.md §13–§14 for
   comments and naming.
@@ -47,12 +52,17 @@ has not yet been updated to reflect this, see the note in `c4-container.md`.)
   Controller's — see CLAUDE.md §2/§3).
 
 In addition:
-- A WebSocket hub (or whatever transport mechanism the architects confirm — see CLAUDE.md §4's note on the
-  JSON/HTTP vs. WebSockets inconsistency) that the Execution Controller connects to in order to report
-  status changes (start/stop/pause/resume/completed/failed) — not polling.
+- The SignalR hub `/hubs/execution-status` (`ExecutionStatusHub`) that the Execution Controller connects
+  to. It carries all traffic between them (`contracts.md`): the Backend API's requests (start, stop,
+  output, logs) through `ExecutionControllerConnection`, and the Execution Controller's status changes —
+  not polling.
+- The SignalR hub `/hubs/workloads` (`WorkloadUpdatesHub`) that pushes a workload's `WorkloadDto` to its
+  owner and the administrators after every saved change (`contracts.md`, "Backend API → Web
+  Application"). Any new code path that changes a workload's status or plans must call
+  `IWorkloadUpdateNotifier` after `SaveChangesAsync`.
 - Data access: PostgreSQL (System Database) for system data (Entity Framework Core is allowed as an
   abstraction). Workloads have no database of their own: their output volumes and logs are owned by the
-  Execution Controller, and the Backend API reaches them only through its REST endpoints (US 4.7).
+  Execution Controller, and the Backend API reaches them only through its SignalR connection (US 4.7).
 - Integration with Keycloak (OIDC) for authentication/authorization — enforce SE.1 (own workloads only)
   and SE.2 (authentication required) on all endpoints, not just in the UI.
 - Unit tests of your own code where it is trivial (full test coverage is the BackendSoftwareTester

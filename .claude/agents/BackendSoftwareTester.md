@@ -23,14 +23,14 @@ the Acceptance Test Specification's Gherkin scenarios.
 
 ## Responsibilities
 
-- **xUnit**: Unit tests for the Estimator (static formula, rate median, transition at N=5 historical
-  workloads, `sizeHint` normalization per workloadType — cf. CLAUDE.md §7), the Scheduler, and other
+- **xUnit**: Unit tests for the Estimator (rate median over the matching history, no estimate without
+  history, validation of the workload-type fields and the size per workloadType — cf. CLAUDE.md §7), the Scheduler, and other
   business logic. Integration tests for endpoints that hit a test database.
 - **Postman**: Collections that verify the individual endpoints' request/response contract, incl. error
   scenarios (e.g. US 2.3.2 "Error when uploading a docker image", US 1.1.2 "Error when creating with an
   invalid email").
 - **k6**: Load test scripts to verify P.3 (at least 9 concurrent active workloads spread across 3 users,
-  at most 3 per user, at most 1 GB RAM per workload) and to support P.1 (start time precision under
+  at most 3 per user, at most 2 vCPU and 2 GB RAM per workload) and to support P.1 (start time precision under
   load).
 - Design and document test data sets for P.4 (20 electricity price series over contiguous 1-day periods,
   compared against continuous execution) and P.5 (electricity price forecast vs. actual prices over 7

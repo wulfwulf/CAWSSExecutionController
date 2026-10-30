@@ -75,14 +75,14 @@ public sealed class ExecutionWindowScheduler : BackgroundService
         // before WorkloadStarter calls Register, and a duplicate Register must not reset a paused one.
         _statusByWorkload.TryAdd(workloadId, StatusCode.Running);
 
-        var cts = CancellationTokenSource.CreateLinkedTokenSource(_stoppingToken);
-        if (!_loopsByWorkload.TryAdd(workloadId, cts))
+        var loopCancellation = CancellationTokenSource.CreateLinkedTokenSource(_stoppingToken);
+        if (!_loopsByWorkload.TryAdd(workloadId, loopCancellation))
         {
-            cts.Dispose(); // already registered
+            loopCancellation.Dispose(); // already registered
             return;
         }
 
-        _ = RunLoopAsync(workloadId, merged, cts.Token);
+        _ = RunLoopAsync(workloadId, merged, loopCancellation.Token);
     }
 
     // Nothing to run itself: the host cancels stoppingToken on shutdown, which stops every workload loop.
@@ -136,7 +136,7 @@ public sealed class ExecutionWindowScheduler : BackgroundService
         }
     }
 
-    private async Task ReportOverrunAsync(Guid workloadId, CancellationToken ct)
+    private async Task ReportOverrunAsync(Guid workloadId, CancellationToken cancellationToken)
     {
         _logger.LogInformation("Workload {WorkloadId} is still running after its last planned window", workloadId);
 
@@ -150,17 +150,17 @@ public sealed class ExecutionWindowScheduler : BackgroundService
 
             try
             {
-                var progress = await _progressReader.ReadProgressPercentAsync(workloadId, ct);
+                var progress = await _progressReader.ReadProgressPercentAsync(workloadId, cancellationToken);
                 StatusReported?.Invoke(this, new StatusChangedEvent(
                     workloadId, StatusCode.Running, OverrunStatusText, _timeProvider.GetUtcNow(), progress));
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception exception) when (exception is not OperationCanceledException)
             {
                 // R.2: a failed report must not end the loop.
-                _logger.LogError(ex, "Overrun progress report failed for workload {WorkloadId}", workloadId);
+                _logger.LogError(exception, "Overrun progress report failed for workload {WorkloadId}", workloadId);
             }
 
-            await Task.Delay(_overrunReportInterval, _timeProvider, ct);
+            await Task.Delay(_overrunReportInterval, _timeProvider, cancellationToken);
         }
     }
 
@@ -222,14 +222,14 @@ public sealed class ExecutionWindowScheduler : BackgroundService
     /// <summary>Whether a window loop runs for the workload.</summary>
     internal bool IsRegistered(Guid workloadId) => _loopsByWorkload.ContainsKey(workloadId);
 
-    private void OnStatusChanged(object? sender, StatusChangedEvent e)
+    private void OnStatusChanged(object? sender, StatusChangedEvent statusEvent)
     {
-        _statusByWorkload[e.WorkloadId] = e.StatusCode;
+        _statusByWorkload[statusEvent.WorkloadId] = statusEvent.StatusCode;
 
-        if (e.StatusCode is StatusCode.Completed or StatusCode.Failed &&
-            _loopsByWorkload.TryGetValue(e.WorkloadId, out var cts))
+        if (statusEvent.StatusCode is StatusCode.Completed or StatusCode.Failed &&
+            _loopsByWorkload.TryGetValue(statusEvent.WorkloadId, out var loopCancellation))
         {
-            cts.Cancel(); // wakes RunLoopAsync's Task.Delay
+            loopCancellation.Cancel(); // wakes RunLoopAsync's Task.Delay
         }
     }
 
@@ -257,7 +257,7 @@ public sealed class ExecutionWindowScheduler : BackgroundService
     /// <summary>Sorts windows by start and merges overlapping/adjacent ones.</summary>
     internal static IReadOnlyList<ExecutionWindow> MergeWindows(IReadOnlyList<ExecutionWindow> windows)
     {
-        var sorted = windows.OrderBy(w => w.StartUtc).ToList();
+        var sorted = windows.OrderBy(window => window.StartUtc).ToList();
         var merged = new List<ExecutionWindow>();
 
         foreach (var window in sorted)

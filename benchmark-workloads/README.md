@@ -84,8 +84,8 @@ and resolution need).
 ## Calibration runs
 
 `build_and_push.py` builds 16 video and 8 training variants (about 7-40 minutes each at the
-throughput above). The video tags end in the resolution's height; RAM is 512 MB up to 720p and
-1024 MB above.
+throughput above). The video tags end in the resolution's height; RAM is 512 MB up to 720p, 1024 MB at
+1080p and 1440p, and 2048 MB at 4K.
 
 | video-rendering tag | `durationSeconds`, `frameRate`, `width`×`height` | RAM |
 |---|---|---|
@@ -94,7 +94,7 @@ throughput above). The video tags end in the resolution's height; RAM is 512 MB 
 | `d1200-f24-480p`, `d1800-f30-480p` | 1200/1800 s, 24/30 fps, 854×480 | 512 MB |
 | `d300-f30-1080p`, `d600-f24-1080p` | 300/600 s, 30/24 fps, 1920×1080 | 1024 MB |
 | `d150-f24-1440p`, `d240-f24-1440p` | 150/240 s, 24 fps, 2560×1440 | 1024 MB |
-| `d60-f24-2160p`, `d90-f24-2160p` | 60/90 s, 24 fps, 3840×2160 | 1024 MB |
+| `d60-f24-2160p`, `d90-f24-2160p` | 60/90 s, 24 fps, 3840×2160 | 2048 MB |
 
 | ai-training tag | `epochs` × `datasetSizeSamples` |
 |---|---|
