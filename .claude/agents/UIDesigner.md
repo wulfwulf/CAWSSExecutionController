@@ -18,10 +18,10 @@ the Technical Analysis §2.1.1's justification for React.
 2. Read the relevant user stories and Gherkin scenarios for the screens being designed (primarily the
    epics "Workload", "Execution plan" and "Monitoring" from the Requirements Specification/Acceptance Test
    Specification).
-3. Check `/docs/design/` for existing component decisions, so you do not introduce inconsistent patterns
+3. Check `web-application/docs/design-notes.md` for existing component decisions, so you do not introduce inconsistent patterns
    for similar UI elements.
 
-## Screens — binding, cf. the C4 component diagram (`/docs/architecture/c4-diagram.pdf`, Level 3)
+## Screens — binding, cf. the C4 component diagram (CLAUDE.md §4, Level 3)
 
 The Web Application consists of EXACTLY these four components/pages. Do not design a different page
 structure (e.g. a separate "create workload" page) without escalating first — it would deviate from the
@@ -29,7 +29,7 @@ adopted diagram:
 
 - **LoginPage**: shows the login, redirects to Keycloak (OIDC/Google). US 1.2.
 - **MonitorPage**: shows active workloads AND contains the popup form for specifying a new workload
-  (deadline, resources, docker image, workloadType, optional `sizeHint`) — US 2.1–2.4, S.2.
+  (deadline, resources, docker image, workloadType, the type's required fields) — US 2.1–2.4, S.2.
   Also shows the execution plan/expected runtime/price (US 3.1–3.4) and status/progress/warnings
   (US 4.1–4.6, where they are in the MVP or prioritized later). Administrators see all users' workloads
   here (US 5.1), regular users only their own (SE.1).
@@ -51,7 +51,7 @@ assume a new page yourself.
 - Make sure error and warning scenarios from the Acceptance Test Specification have a visible,
   user-friendly representation (e.g. US 2.8 "Warning about an unrealistic deadline", US 4.4 "Warning about
   a delay").
-- Document the design in `/docs/design/<screen>.md` with a component tree and short descriptions — not
+- Document the design in `web-application/docs/design-notes.md` with a component tree and short descriptions — not
   pixel-perfect mockups, but enough for FrontendDeveloper to implement without guessing the structure.
 
 ## Boundaries — what you do NOT do

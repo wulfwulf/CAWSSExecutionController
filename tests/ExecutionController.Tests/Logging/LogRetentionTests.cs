@@ -35,7 +35,8 @@ public class LogRetentionTests
         var clock = new ManualTimeProvider(Now);
         using var retention = CreateRetention(logRepository, clock);
         await retention.StartAsync(CancellationToken.None);
-        await WaitUntilAsync(() => logRepository.DeleteCutoffs.Count == 1);
+        // The sweep's delay must be waiting before the clock moves, or it would start after the advance.
+        await WaitUntilAsync(() => logRepository.DeleteCutoffs.Count == 1 && clock.PendingTimerCount == 1);
 
         // Act
         clock.Advance(TimeSpan.FromHours(SweepIntervalHours));

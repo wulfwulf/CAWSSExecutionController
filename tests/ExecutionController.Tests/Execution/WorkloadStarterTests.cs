@@ -102,7 +102,7 @@ public sealed class WorkloadStarterTests
     }
 
     private static StartCommand NewCommand(int startsInHours = 0) => new(
-        Guid.NewGuid(), "example/workload:latest", VCpu: 0.5m, RamMb: 512,
+        Guid.NewGuid(), "example/workload:latest", VCpu: 1, RamMb: 512,
         ExecutionWindows: [new ExecutionWindow(DateTimeOffset.UtcNow.AddHours(startsInHours), DateTimeOffset.UtcNow.AddHours(startsInHours + 1))]);
 
     private static async Task WaitUntilAsync(Func<bool> condition)

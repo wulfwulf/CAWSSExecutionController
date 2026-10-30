@@ -66,5 +66,5 @@ public sealed class FakeWorkloadExecutor : IWorkloadExecutor
         return StopGate ?? Task.CompletedTask;
     }
 
-    public void RaiseStatusChanged(StatusChangedEvent e) => StatusChanged?.Invoke(this, e);
+    public void RaiseStatusChanged(StatusChangedEvent statusEvent) => StatusChanged?.Invoke(this, statusEvent);
 }

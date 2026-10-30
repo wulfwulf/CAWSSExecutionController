@@ -7,7 +7,7 @@ public sealed record ExecutionWindow(DateTimeOffset StartUtc, DateTimeOffset End
 public sealed record StartCommand(
     Guid WorkloadId,
     string DockerImage,
-    decimal VCpu,
+    int VCpu,
     int RamMb,
     IReadOnlyList<ExecutionWindow> ExecutionWindows,
     string? OutputPath = null);

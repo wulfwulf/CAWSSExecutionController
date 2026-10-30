@@ -8,14 +8,15 @@ Execution Controller's own Dockerfile only copies `src/`, so this folder never e
 ## What it does
 
 - Runs `TOTAL_STEPS` steps (default 60), sleeping `STEP_SECONDS` (default 2) between each - so a
-  run takes ~2 minutes by default. Override both via `-e` at workload-creation time if you need a
-  longer/shorter run to test a specific deadline/schedule.
+  run takes ~2 minutes by default. The system passes no environment variables to a workload, so for a
+  longer/shorter run build a separate tag with other defaults (`ENV` in the Dockerfile), or override
+  them with `-e` when running the image locally.
 - Logs one line per step to stdout, so you can watch progress via `docker logs` on the execution
   host (or wherever Backend API/Execution Controller surface container logs).
 - Writes a checkpoint (`checkpoint.json`, the last finished step) to its output volume after every
   step, atomically (temporary file + rename), and resumes from it when started again on the same
   volume. The volume is mounted at the workload's `outputPath`, `/data/output` by default; set
-  `OUTPUT_DIR` if you create the workload with another `outputPath`. This is what exercises R.1
+  `OUTPUT_DIR` in a separate tag if you create the workload with another `outputPath`. This is what exercises R.1
   ("stopping/resuming must never change or corrupt the workload's output or persistent data") -
   pause/resume via `docker pause`/`unpause` needs no handling from the workload itself (cgroup
   freezer), but a real stop+restart does, and this proves it round-trips.
@@ -36,14 +37,15 @@ docker build -t test-workload:latest test-workload
 
 ## Push to the self-hosted registry (KA-04)
 
-Registry runs at `localhost:5000` in dev (`docker-compose.dev.yml`). Log in with your per-user
-credentials (the password shown once in your `docker login` command when the account was issued -
-not persisted anywhere, see CLAUDE.md §8):
+Registry runs at `localhost:5000` in dev (`docker-compose.dev.yml`). Get your credential on the
+registry page (the password is shown once, not persisted anywhere, see CLAUDE.md §8) and push into
+your own namespace, which the page shows (e.g. `devuser-dev.test`); the registry's token
+authentication refuses any other:
 
 ```
-docker login localhost:5000 -u <your-registry-username>
-docker tag test-workload:latest localhost:5000/test-workload:latest
-docker push localhost:5000/test-workload:latest
+docker login localhost:5000 -u <your login email>
+docker tag test-workload:latest localhost:5000/<your-namespace>/test-workload:latest
+docker push localhost:5000/<your-namespace>/test-workload:latest
 ```
 
 If you only have the bootstrap credential seeded in `docker-compose.dev.yml`
@@ -51,18 +53,18 @@ If you only have the bootstrap credential seeded in `docker-compose.dev.yml`
 
 ## Use it as a workload
 
-In the "opret workload"-popup on `MonitorPage`, fill in:
+In the "Create Workload" popup on `MonitorPage`, fill in:
 
-- **Docker image**: `localhost:5000/test-workload:latest` (or whatever host:port the registry is
-  reachable at from Backend API/Execution Controller - `DOCKER_REGISTRY_URL`)
-- **vCPU / RAM**: any small values are enough - the image does no real CPU/memory work, it just
-  sleeps and writes a tiny file. Respect P.3's 1 GB/workload cap.
+- **Docker image**: pick `<your-namespace>/test-workload:latest` in the image picker (it adds the
+  registry host, `VITE_DOCKER_REGISTRY_PUBLIC_URL`)
+- **vCPU / RAM**: 1 vCPU and a small RAM value are enough - the image does no real CPU/memory work, it
+  just sleeps and writes a tiny file. P.3 allows at most 2 vCPU and 2 GB per workload.
 - **workloadType**: `ai-training` or `video-rendering` - either is fine, the image doesn't behave
-  differently per type, only the Estimator's `sizeHint` normalization does.
-- **sizeHint**: optional, per §7 (e.g. `{ "epochs": 1, "datasetSizeSamples": 1 }` for
-  `ai-training`) - fine to omit for a first smoke test.
+  differently per type, only the Estimator's size does.
+- **The type's fields**: required (CLAUDE.md §7), e.g. epochs 1 and dataset size 1 for `ai-training`.
+  Use values no real calibration workload uses, so the test run doesn't end up in the Estimator's
+  history next to them.
 - **deadline**: far enough out that the Scheduler has room to place an execution window.
 
-To specifically test pause/resume/stop without waiting for the scheduler, use whatever
-admin/debug path already exists to trigger those calls directly against a running workload's
-container.
+There is no request to pause or resume a workload directly: the Execution Controller does that at its
+execution windows' boundaries. To test a stop, cancel the workload on `MonitorPage`.
