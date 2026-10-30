@@ -94,7 +94,9 @@ public sealed class DockerWorkloadOutputStore(
 
             await using (file)
             {
-                var entry = archive.CreateEntry(Path.GetRelativePath(directory, path), CompressionLevel.Fastest);
+                // Zip entry names separate directories with '/', whatever the system's separator is.
+                var entryName = Path.GetRelativePath(directory, path).Replace(Path.DirectorySeparatorChar, '/');
+                var entry = archive.CreateEntry(entryName, CompressionLevel.Fastest);
                 await using var entryStream = await entry.OpenAsync(cancellationToken);
                 await file.CopyToAsync(entryStream, cancellationToken);
             }

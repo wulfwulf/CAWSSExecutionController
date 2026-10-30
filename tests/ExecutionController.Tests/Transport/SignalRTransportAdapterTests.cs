@@ -69,7 +69,13 @@ public sealed class SignalRTransportAdapterTests
         var outbox = Channel.CreateUnbounded<StatusChangedEvent>();
         await using var adapter = CreateAdapter(outbox, server.WsUrl);
         await adapter.ConnectAsync(CancellationToken.None);
-        var statusChangedEvent = NewEvent(Guid.NewGuid(), StatusCode.Completed) with { ProgressPercent = 99.5m, PeakMemoryMb = 640 };
+        var statusChangedEvent = NewEvent(Guid.NewGuid(), StatusCode.Completed) with
+        {
+            ProgressPercent = 99.5m,
+            PeakMemoryMb = 640,
+            CpuSeconds = 120.5m,
+            EnergyWh = 0.0833m,
+        };
         outbox.Writer.TryWrite(statusChangedEvent);
         using var cancellationTokenSource = new CancellationTokenSource();
 

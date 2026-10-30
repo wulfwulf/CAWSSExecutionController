@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.Extensions.Options;
 
 namespace ExecutionController.Execution;
@@ -52,7 +53,9 @@ public sealed class DiskSpaceGuard
             availableGigabytes, _options.VolumesPath, _options.MinimumFreeGigabytes);
         return new DiskSpaceRefusal(
             FreeSpaceUnknown: false,
-            $"Only {availableGigabytes:0.0} GB is free for output volumes; at least {_options.MinimumFreeGigabytes:0.#} GB is required to start a workload.");
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"Only {availableGigabytes:0.0} GB is free for output volumes; at least {_options.MinimumFreeGigabytes:0.#} GB is required to start a workload."));
     }
 
     /// <returns>The free bytes at VolumesPath, or null if every attempt to read them failed.</returns>

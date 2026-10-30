@@ -91,6 +91,18 @@ builder.Services.AddOptions<PeakMemoryTrackerOptions>()
     .Validate(options => options.SampleIntervalSeconds >= 1, "PeakMemoryTracker:SampleIntervalSeconds must be at least 1")
     .ValidateOnStart();
 builder.Services.AddSingleton<PeakMemoryTracker>();
+builder.Services.Configure<EnergyTrackerOptions>(options =>
+{
+    configuration.GetSection(EnergyTrackerOptions.SectionName).Bind(options);
+    options.CgroupPath = configuration["HOST_CGROUP_PATH"] ?? options.CgroupPath;
+    options.RaplPath = configuration["HOST_RAPL_PATH"] ?? options.RaplPath;
+    options.IdlePowerWatts = configuration.GetValue("HOST_IDLE_POWER_WATTS", options.IdlePowerWatts);
+});
+builder.Services.AddOptions<EnergyTrackerOptions>()
+    .Validate(options => options.SampleIntervalSeconds >= 1, "EnergyTracker:SampleIntervalSeconds must be at least 1")
+    .Validate(options => options.IdlePowerWatts is null or >= 0, "HOST_IDLE_POWER_WATTS must not be negative")
+    .ValidateOnStart();
+builder.Services.AddSingleton<EnergyTracker>();
 builder.Services.AddSingleton<IWorkloadExecutor, DockerWorkloadExecutor>();
 builder.Services.AddSingleton<IWorkloadOutputStore, DockerWorkloadOutputStore>();
 

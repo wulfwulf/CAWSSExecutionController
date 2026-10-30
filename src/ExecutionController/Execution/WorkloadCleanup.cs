@@ -127,7 +127,8 @@ public sealed class WorkloadCleanup : BackgroundService
         }
 
         await _archive.SaveRecordAsync(
-            new WorkloadRecord(workloadId, finished.TimestampUtc, finished.StatusCode, finished.StatusText, finished.PeakMemoryMb),
+            new WorkloadRecord(
+                workloadId, finished.TimestampUtc, finished.StatusCode, finished.StatusText, finished.PeakMemoryMb, finished.CpuSeconds, finished.EnergyWh),
             cancellationToken);
 
         if (containerId is not null)
