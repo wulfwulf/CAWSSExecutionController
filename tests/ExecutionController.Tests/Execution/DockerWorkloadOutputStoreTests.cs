@@ -89,8 +89,9 @@ public sealed class DockerWorkloadOutputStoreTests : IDisposable
         Assert.Equal(new Dictionary<string, string> { [ResultFile] = ResultContent, [$"{CheckpointDirectory}/{CheckpointFile}"] = CheckpointContent }, entries);
     }
 
-    /// <summary>SE.1: a workload can't link its way into another workload's volume or the host.</summary>
-    [Fact]
+    /// <summary>SE.1: a workload can't link its way into another workload's volume or the host. On Windows,
+    /// creating a symlink needs a privilege.</summary>
+    [LinuxFact]
     public async Task FindOutputAsync_VolumeWithSymlinks_LeavesThemOut()
     {
         // Arrange

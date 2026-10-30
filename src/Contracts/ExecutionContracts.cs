@@ -35,13 +35,19 @@ public static class StatusCode
 /// the periodic reports after the last planned window; null otherwise.</param>
 /// <param name="PeakMemoryMb">The container's peak memory use in MB. Only set on the final
 /// "completed"/"failed" event; null otherwise or when unknown.</param>
+/// <param name="CpuSeconds">The CPU time the container used in seconds. Only set on the final event; null
+/// otherwise or when unknown.</param>
+/// <param name="EnergyWh">The energy the container caused on the host above its idle power, in Wh. Only set on
+/// the final event; null otherwise or when unknown.</param>
 public sealed record StatusChangedEvent(
     Guid WorkloadId,
     string StatusCode,
     string StatusText,
     DateTimeOffset TimestampUtc,
     decimal? ProgressPercent = null,
-    int? PeakMemoryMb = null);
+    int? PeakMemoryMb = null,
+    decimal? CpuSeconds = null,
+    decimal? EnergyWh = null);
 
 /// <summary>The kinds of <see cref="ExecutionMessage"/> on the SignalR connection the Execution Controller opens
 /// to the Backend API's hub (contracts.md). Start, Stop, Output, Logs, Read and Cancel go to the Execution

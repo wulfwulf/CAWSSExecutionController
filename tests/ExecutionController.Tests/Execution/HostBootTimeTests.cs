@@ -48,8 +48,8 @@ public class HostBootTimeTests
 
     public static TheoryData<Exception> ReadFailures() => [new IOException("no /proc"), new UnauthorizedAccessException("denied")];
 
-    /// <summary>The tests run on Linux, whose /proc/stat always has a btime line.</summary>
-    [Fact]
+    /// <summary>Linux's /proc/stat always has a btime line.</summary>
+    [LinuxFact]
     public void ReadUtc_ThisHost_ReturnsATimeInThePast()
     {
         // Arrange
