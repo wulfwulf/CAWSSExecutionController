@@ -12,7 +12,7 @@ COPY src/ExecutionController/ src/ExecutionController/
 RUN dotnet publish src/ExecutionController/ExecutionController.csproj -c Release -o /app/publish --no-restore
 
 # ASP.NET Core runtime, since the project uses the Web SDK for its hosting libraries (README.md). No port:
-# the service opens its only connection itself, a WebSocket to Backend API (contracts.md).
+# the service opens its only connection itself, a SignalR connection to Backend API's hub (contracts.md).
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
 WORKDIR /app
 COPY --from=build /app/publish .

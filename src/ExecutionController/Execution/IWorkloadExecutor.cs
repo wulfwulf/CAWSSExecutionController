@@ -4,7 +4,7 @@ namespace ExecutionController.Execution;
 
 /// <summary>
 /// Transport-independent orchestration boundary (CLAUDE.md §9). Implementations know nothing about
-/// WebSockets; callers know nothing about Docker.
+/// SignalR; callers know nothing about Docker.
 /// </summary>
 public interface IWorkloadExecutor
 {

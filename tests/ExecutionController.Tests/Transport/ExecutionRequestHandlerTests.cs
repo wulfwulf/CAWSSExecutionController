@@ -176,7 +176,7 @@ public sealed class ExecutionRequestHandlerTests
         var response = await sut.Handler.HandleAsync(ReadRequest(requestId), CancellationToken.None);
 
         // Assert
-        Assert.Equal(Content, Encoding.UTF8.GetString(DataOf(response, requestId)));
+        Assert.Equal(Content, Encoding.UTF8.GetString(DataOf(response)));
     }
 
     [Fact]
@@ -191,7 +191,7 @@ public sealed class ExecutionRequestHandlerTests
         var response = await sut.Handler.HandleAsync(ReadRequest(requestId), CancellationToken.None);
 
         // Assert
-        Assert.Empty(DataOf(response, requestId));
+        Assert.Empty(DataOf(response));
     }
 
     [Fact]
@@ -207,7 +207,7 @@ public sealed class ExecutionRequestHandlerTests
 
         // Assert
         Assert.Null(cancelResponse);
-        Assert.Empty(DataOf(response, requestId));
+        Assert.Empty(DataOf(response));
     }
 
     [Fact]
@@ -241,7 +241,7 @@ public sealed class ExecutionRequestHandlerTests
 
         // Assert
         Assert.Equal(ExecutionReplyResult.Failed, response!.Reply!.Result);
-        Assert.Equal(Content, Encoding.UTF8.GetString(DataOf(await sut.Handler.HandleAsync(ReadRequest(requestId), CancellationToken.None), requestId)));
+        Assert.Equal(Content, Encoding.UTF8.GetString(DataOf(await sut.Handler.HandleAsync(ReadRequest(requestId), CancellationToken.None))));
     }
 
     /// <summary>A download a request opens after its connection ended would never be read or ended.</summary>
@@ -272,7 +272,7 @@ public sealed class ExecutionRequestHandlerTests
         await sut.Handler.DisposeAsync();
 
         // Assert
-        Assert.Empty(DataOf(await sut.Handler.HandleAsync(ReadRequest(requestId), CancellationToken.None), requestId));
+        Assert.Empty(DataOf(await sut.Handler.HandleAsync(ReadRequest(requestId), CancellationToken.None)));
     }
 
     private sealed record Sut(ExecutionRequestHandler Handler, FakeWorkloadExecutor Executor, FakeWorkloadOutputStore OutputStore);
@@ -304,12 +304,7 @@ public sealed class ExecutionRequestHandlerTests
         return requestId;
     }
 
-    private static byte[] DataOf(ExecutionResponse? response, Guid requestId)
-    {
-        Assert.True(ExecutionChunk.TryDecode(response!.Chunk!, out var chunkRequestId, out var data));
-        Assert.Equal(requestId, chunkRequestId);
-        return data.ToArray();
-    }
+    private static byte[] DataOf(ExecutionResponse? response) => Assert.IsType<byte[]>(response!.Chunk);
 
     private static ExecutionMessage ReadRequest(Guid requestId) => new(ExecutionMessageType.Read, requestId);
 

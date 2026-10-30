@@ -5,11 +5,12 @@ using Microsoft.Extensions.Logging;
 
 namespace ExecutionController.Transport;
 
-/// <summary>What to send back for a request: a "reply" message, or for a "read" a download chunk.</summary>
+/// <summary>What to send back for a request: a "reply" message, or for a "read" the next part of the download
+/// (no data at its end).</summary>
 public sealed record ExecutionResponse(ExecutionMessage? Reply, byte[]? Chunk);
 
 /// <summary>
-/// Translates the Backend API's requests from the WebSocket connection (contracts.md) into calls on
+/// Translates the Backend API's requests from the hub connection (contracts.md) into calls on
 /// WorkloadStarter, IWorkloadExecutor and IWorkloadOutputStore, and their results into replies. One instance
 /// per connection: its downloads end with it.
 /// </summary>
@@ -109,7 +110,7 @@ public sealed class ExecutionRequestHandler(
     {
         if (!_downloads.TryGetValue(requestId, out var download))
         {
-            return new ExecutionResponse(Reply: null, ExecutionChunk.Encode(requestId, []));
+            return new ExecutionResponse(Reply: null, Chunk: []);
         }
 
         byte[] data;
@@ -128,7 +129,7 @@ public sealed class ExecutionRequestHandler(
             await CancelAsync(requestId);
         }
 
-        return new ExecutionResponse(Reply: null, ExecutionChunk.Encode(requestId, data));
+        return new ExecutionResponse(Reply: null, data);
     }
 
     private async Task<ExecutionResponse?> CancelAsync(Guid requestId)

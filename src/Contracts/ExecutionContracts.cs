@@ -43,9 +43,9 @@ public sealed record StatusChangedEvent(
     decimal? ProgressPercent = null,
     int? PeakMemoryMb = null);
 
-/// <summary>The kinds of text message on the WebSocket connection the Execution Controller opens to the
-/// Backend API (contracts.md). Start, Stop, Output, Logs, Read and Cancel go to the Execution Controller;
-/// Status and Reply come back.</summary>
+/// <summary>The kinds of <see cref="ExecutionMessage"/> on the SignalR connection the Execution Controller opens
+/// to the Backend API's hub (contracts.md). Start, Stop, Output, Logs, Read and Cancel go to the Execution
+/// Controller as "Request"; Reply comes back as "Reply". Status events have a hub method of their own.</summary>
 public static class ExecutionMessageType
 {
     public const string Start = "start";
@@ -54,11 +54,10 @@ public static class ExecutionMessageType
     public const string Logs = "logs";
     public const string Read = "read";
     public const string Cancel = "cancel";
-    public const string Status = "status";
     public const string Reply = "reply";
 }
 
-/// <summary>One text message on the connection; which fields are set depends on <see cref="Type"/>.</summary>
+/// <summary>A request or reply on the connection; which fields are set depends on <see cref="Type"/>.</summary>
 /// <param name="RequestId">Pairs a request with its reply, and a download with its chunks.</param>
 /// <param name="AdoptOnly">For "start": only adopt the workload's existing container, never create one.</param>
 /// <param name="Result">For "reply": one of <see cref="ExecutionReplyResult"/>.</param>
@@ -69,7 +68,6 @@ public sealed record ExecutionMessage(
     StartCommand? Command = null,
     bool AdoptOnly = false,
     Guid? WorkloadId = null,
-    StatusChangedEvent? Event = null,
     string? Result = null,
     string? Detail = null);
 
@@ -92,35 +90,10 @@ public static class ExecutionReplyResult
     public const string Failed = "failed";
 }
 
-/// <summary>A binary message carrying part of a download: the request's id (16 bytes) and then the data.
-/// No data marks the end of the download.</summary>
+/// <summary>The answer to a "read" is the hub method "Chunk" with the request's id and the next part of the
+/// download. Empty data marks the end of the download.</summary>
 public static class ExecutionChunk
 {
-    public const int HeaderLength = 16;
-
     /// <summary>Size of the data in one chunk at most.</summary>
     public const int MaxDataLength = 64 * 1024;
-
-    public static byte[] Encode(Guid requestId, ReadOnlySpan<byte> data)
-    {
-        var message = new byte[HeaderLength + data.Length];
-        requestId.TryWriteBytes(message);
-        data.CopyTo(message.AsSpan(HeaderLength));
-        return message;
-    }
-
-    /// <returns>false if the message is too short to hold a request id.</returns>
-    public static bool TryDecode(ReadOnlyMemory<byte> message, out Guid requestId, out ReadOnlyMemory<byte> data)
-    {
-        if (message.Length < HeaderLength)
-        {
-            requestId = Guid.Empty;
-            data = ReadOnlyMemory<byte>.Empty;
-            return false;
-        }
-
-        requestId = new Guid(message.Span[..HeaderLength]);
-        data = message[HeaderLength..];
-        return true;
-    }
 }

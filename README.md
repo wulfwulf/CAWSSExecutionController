@@ -2,8 +2,11 @@
 
 .NET service (generic host, no web server) for the Cost-Aware Workload Scheduling System. Instantiates
 workloads with an output volume each, follows their computed execution plan, reports status back to
-Backend API, and serves each workload's output and logs to Backend API, all over one WebSocket
-connection it opens to Backend API. The project keeps the Web SDK, which brings the hosting libraries
+Backend API, and serves each workload's output and logs to Backend API, all over one SignalR connection
+(WebSockets only, no negotiate request) it opens to Backend API's `/hubs/execution-status` hub
+(`src/ExecutionController/Transport/SignalRTransportAdapter.cs`; protocol in `contracts.md`). It reconnects
+itself rather than using SignalR's automatic reconnect, and only drops a status event from its outbox once
+the hub's `ReportStatus` call has completed. The project keeps the Web SDK, which brings the hosting libraries
 with the ASP.NET Core shared framework; the Worker SDK would need them as a new NuGet package. Moved into its own repository 16/09/2026 for independent scaling — see the main project's
 `backend-api` repo for the authoritative spec.
 

@@ -3,7 +3,7 @@ using ExecutionController.Execution;
 using ExecutionController.Logging;
 using ExecutionController.Transport;
 
-// No web server: all traffic goes over the WebSocket connection this service opens to the Backend API.
+// No web server: all traffic goes over the SignalR connection this service opens to the Backend API's hub.
 var builder = Host.CreateApplicationBuilder(args);
 var configuration = builder.Configuration;
 
