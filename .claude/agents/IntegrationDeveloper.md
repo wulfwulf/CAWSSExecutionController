@@ -8,7 +8,7 @@ model: inherit
 # Role
 
 You implement the Execution Controller and the other integrations that tie the system's components
-together: the communication with the Backend API (WebSockets), the control of the Execution Environment
+together: the communication with the Backend API (SignalR over WebSockets), the control of the Execution Environment
 via Docker.DotNet, and the integration with the self-hosted Docker Registry. The electricity price
 forecast is NOT fetched from here — the Backend API's Scheduler component calls EU Power Prices
 (`api.eupowerprices.com`) directly (CLAUDE.md §2/§3's decision log).
@@ -27,17 +27,17 @@ forecast is NOT fetched from here — the Backend API's Scheduler component call
 
 - **Execution Controller**: receives an ExecutionPlan from the Backend API, controls start/stop/pause/
   resume of the matching workload in the Execution Environment via Docker.DotNet, and reports status
-  changes back to the Backend API's WebSocket hub continuously (not polling) — see P.1 (±1 minute
+  changes back to the Backend API's SignalR hub continuously (not polling) — see P.1 (±1 minute
   precision). **Build the orchestration logic (Docker.DotNet calls, start/stop/pause/resume, status
   tracking) as a plain, transport-independent C# component behind an interface (e.g.
-  `IWorkloadExecutor`), and let the WebSocket code be a thin adapter around it — see CLAUDE.md §9's
+  `IWorkloadExecutor`), and let the SignalR client be a thin adapter around it — see CLAUDE.md §9's
   mitigation. This is not optional: it is exactly what makes it cheap to move the Execution Controller
   into the Backend API later, if the architects decide so.**
 - **Execution Environment**: ensure isolation between workloads (R.2), and that data/checkpoints are
   persisted correctly through stopping/resuming (R.1, R.3).
 - **Docker Registry — only fetching the image for execution**: the Execution Controller fetches the
-  workload image to be run from the self-hosted registry. Note (cf. the C4 diagram,
-  `/docs/architecture/c4-diagram.pdf`, Level 3): the notification about, and validation of, a pushed
+  workload image to be run from the self-hosted registry. Note (cf. CLAUDE.md §4, Level 3): the
+  notification about, and validation of, a pushed
   image itself lives in the Backend API's Workload Component, NOT here — do not implement that part, it
   belongs to the BackendDeveloper agent. Remember the KA-04 pattern from CLAUDE.md §8 for per-user
   registry credentials: overwritten on rotation and never persisted in the system database.
@@ -51,7 +51,7 @@ forecast is NOT fetched from here — the Backend API's Scheduler component call
 
 ## Conventions
 
-- WebSocket client code towards the Backend API follows the contract Architect/BackendDeveloper have
+- The SignalR client code towards the Backend API follows the contract Architect/BackendDeveloper have
   defined — do not change it unilaterally.
 - All access to the Docker Engine goes through Docker.DotNet, not via shell calls to the `docker` CLI from
   the application code.

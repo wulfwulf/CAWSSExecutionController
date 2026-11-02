@@ -3,19 +3,19 @@ using ExecutionController.Execution;
 using ExecutionController.Logging;
 using ExecutionController.Transport;
 
-// No web server: all traffic goes over the WebSocket connection this service opens to the Backend API.
+// No web server: all traffic goes over the SignalR connection this service opens to the Backend API's hub.
 var builder = Host.CreateApplicationBuilder(args);
 var configuration = builder.Configuration;
 
 var sharedSecret = configuration["EXECUTION_CONTROLLER_SHARED_SECRET"]
     ?? throw new InvalidOperationException("EXECUTION_CONTROLLER_SHARED_SECRET is required");
 
-builder.Services.Configure<WebSocketTransportOptions>(o =>
+builder.Services.Configure<WebSocketTransportOptions>(options =>
 {
-    o.BackendWebSocketUrl = configuration["BACKEND_WEBSOCKET_URL"]
+    options.BackendWebSocketUrl = configuration["BACKEND_WEBSOCKET_URL"]
         ?? throw new InvalidOperationException("BACKEND_WEBSOCKET_URL is required");
-    o.SharedSecret = sharedSecret;
-    configuration.GetSection(WebSocketTransportOptions.SectionName).Bind(o);
+    options.SharedSecret = sharedSecret;
+    configuration.GetSection(WebSocketTransportOptions.SectionName).Bind(options);
 });
 
 builder.Services.Configure<DockerWorkloadExecutorOptions>(options =>
@@ -52,12 +52,12 @@ builder.Services.AddOptions<WorkloadRetentionOptions>()
 builder.Services.AddSingleton<WorkloadArchive>();
 builder.Services.AddSingleton<StatusDelivery>();
 
-builder.Services.Configure<CouchDbOptions>(o =>
+builder.Services.Configure<CouchDbOptions>(options =>
 {
-    o.Url = configuration["COUCHDB_URL"] ?? throw new InvalidOperationException("COUCHDB_URL is required");
-    o.Username = configuration["COUCHDB_USERNAME"] ?? throw new InvalidOperationException("COUCHDB_USERNAME is required");
-    o.Password = configuration["COUCHDB_PASSWORD"] ?? throw new InvalidOperationException("COUCHDB_PASSWORD is required");
-    o.DatabaseName = configuration["COUCHDB_DATABASE_NAME"] ?? o.DatabaseName;
+    options.Url = configuration["COUCHDB_URL"] ?? throw new InvalidOperationException("COUCHDB_URL is required");
+    options.Username = configuration["COUCHDB_USERNAME"] ?? throw new InvalidOperationException("COUCHDB_USERNAME is required");
+    options.Password = configuration["COUCHDB_PASSWORD"] ?? throw new InvalidOperationException("COUCHDB_PASSWORD is required");
+    options.DatabaseName = configuration["COUCHDB_DATABASE_NAME"] ?? options.DatabaseName;
 });
 builder.Services.Configure<LogRetentionOptions>(options =>
 {
@@ -77,7 +77,7 @@ var dockerClient = string.IsNullOrWhiteSpace(dockerHost)
     : new DockerClientConfiguration(new Uri(dockerHost)).CreateClient();
 
 builder.Services.AddSingleton<IDockerClient>(dockerClient);
-builder.Services.AddSingleton(sp => sp.GetRequiredService<IDockerClient>().Containers);
+builder.Services.AddSingleton(serviceProvider => serviceProvider.GetRequiredService<IDockerClient>().Containers);
 builder.Services.AddSingleton(serviceProvider => serviceProvider.GetRequiredService<IDockerClient>().Images);
 builder.Services.AddSingleton(serviceProvider => serviceProvider.GetRequiredService<IDockerClient>().Volumes);
 builder.Services.AddSingleton<HostBootTime>();
@@ -91,6 +91,18 @@ builder.Services.AddOptions<PeakMemoryTrackerOptions>()
     .Validate(options => options.SampleIntervalSeconds >= 1, "PeakMemoryTracker:SampleIntervalSeconds must be at least 1")
     .ValidateOnStart();
 builder.Services.AddSingleton<PeakMemoryTracker>();
+builder.Services.Configure<EnergyTrackerOptions>(options =>
+{
+    configuration.GetSection(EnergyTrackerOptions.SectionName).Bind(options);
+    options.CgroupPath = configuration["HOST_CGROUP_PATH"] ?? options.CgroupPath;
+    options.RaplPath = configuration["HOST_RAPL_PATH"] ?? options.RaplPath;
+    options.IdlePowerWatts = configuration.GetValue("HOST_IDLE_POWER_WATTS", options.IdlePowerWatts);
+});
+builder.Services.AddOptions<EnergyTrackerOptions>()
+    .Validate(options => options.SampleIntervalSeconds >= 1, "EnergyTracker:SampleIntervalSeconds must be at least 1")
+    .Validate(options => options.IdlePowerWatts is null or >= 0, "HOST_IDLE_POWER_WATTS must not be negative")
+    .ValidateOnStart();
+builder.Services.AddSingleton<EnergyTracker>();
 builder.Services.AddSingleton<IWorkloadExecutor, DockerWorkloadExecutor>();
 builder.Services.AddSingleton<IWorkloadOutputStore, DockerWorkloadOutputStore>();
 
@@ -99,14 +111,14 @@ builder.Services.AddSingleton<CouchDbLogQueue>();
 builder.Services.AddSingleton<ILoggerProvider, CouchDbLoggerProvider>();
 builder.Services.AddHostedService<CouchDbLogWriter>();
 
-builder.Services.Configure<ExecutionWindowSchedulerOptions>(o =>
-    configuration.GetSection(ExecutionWindowSchedulerOptions.SectionName).Bind(o));
+builder.Services.Configure<ExecutionWindowSchedulerOptions>(options =>
+    configuration.GetSection(ExecutionWindowSchedulerOptions.SectionName).Bind(options));
 builder.Services.AddSingleton<IWorkloadProgressReader, ContainerLogProgressReader>();
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<ExecutionWindowScheduler>();
 builder.Services.AddSingleton<WorkloadStarter>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<ExecutionWindowScheduler>());
+builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<ExecutionWindowScheduler>());
 builder.Services.AddHostedService<ExecutionControllerHostedService>();
 builder.Services.AddHostedService<WorkloadCleanup>();
 

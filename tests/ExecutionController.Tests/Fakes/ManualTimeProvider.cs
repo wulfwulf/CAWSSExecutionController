@@ -20,6 +20,18 @@ public sealed class ManualTimeProvider : TimeProvider
         }
     }
 
+    /// <summary>The timers that haven't fired or been disposed, e.g. a Task.Delay that is still waiting.</summary>
+    public int PendingTimerCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _timers.Count;
+            }
+        }
+    }
+
     public void SetUtcNow(DateTimeOffset value)
     {
         lock (_gate)
@@ -45,7 +57,7 @@ public sealed class ManualTimeProvider : TimeProvider
         lock (_gate)
         {
             _utcNow += by;
-            due = _timers.Where(t => t.DueUtc <= _utcNow).OrderBy(t => t.DueUtc).ToList();
+            due = _timers.Where(timer => timer.DueUtc <= _utcNow).OrderBy(timer => timer.DueUtc).ToList();
             foreach (var timer in due)
             {
                 _timers.Remove(timer);

@@ -51,8 +51,8 @@ def variants(registry, namespace):
             "buildArgs": {"DURATION_SECONDS": duration_seconds, "FRAME_RATE": frame_rate, "RESOLUTION": f"{width}x{height}"},
             "workloadType": "video-rendering",
             "fields": {"durationSeconds": duration_seconds, "frameRate": frame_rate, "width": width, "height": height},
-            # x264 needs ~500 MB at 1080p, ~850 MB at 1440p and the whole 1 GB at 4K.
-            "ramMb": 512 if width * height <= 1280 * 720 else 1024,
+            # x264 needs ~500 MB at 1080p, ~850 MB at 1440p and 1.9-2 GB at 4K.
+            "ramMb": 512 if width * height <= 1280 * 720 else 1024 if width * height <= 2560 * 1440 else 2048,
         }
     for epochs, dataset_size_samples in AI_TRAINING_SIZES:
         yield {

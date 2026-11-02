@@ -38,11 +38,11 @@ Four consequences for calibration runs:
    (the StartCommand carries only image, vCPU, RAM and output path), so each size is its own image tag,
    built with `--build-arg`. The workload's fields (`durationSeconds`, `frameRate`, `width`, `height`, or
    `epochs`, `datasetSizeSamples`) must match its tag, or the Estimator learns from wrong numbers.
-2. **Use the same vCPU for every run.** Until the parallel fraction `p` is measured (backend-api backlog
-   #23) the Estimator ignores vCPU, but runtime is roughly inversely proportional to it. Use 2 vCPU, which
-   the sizes below are chosen for.
+2. **Calibrate each vCPU separately.** vCPU is 1 or 2, and the Estimator only compares a workload with
+   runs at the same vCPU (backend-api decision log, 30/10/2026), so every vCPU needs its own history.
+   The sizes below are chosen for 2 vCPU; at 1 vCPU a run takes about 1.5× as long.
 3. **Give a video enough RAM for its resolution.** x264 peaks at about 260 MB at 720p, 510 MB at 1080p,
-   860 MB at 1440p and the whole 1 GB (the most a workload may have, P.3) at 4K; with less it slows
+   860 MB at 1440p and 1.9-2 GB at 4K, at the 2 GB a workload may have (P.3); with less it slows
    down or is killed. The training peaks at about 260 MB.
 4. **Runs should take minutes, not seconds.** Rounding to whole minutes makes a 2-minute run up to 25 %
    off; the sizes below take 7-40 minutes.
@@ -84,8 +84,8 @@ and resolution need).
 ## Calibration runs
 
 `build_and_push.py` builds 16 video and 8 training variants (about 7-40 minutes each at the
-throughput above). The video tags end in the resolution's height; RAM is 512 MB up to 720p and
-1024 MB above.
+throughput above). The video tags end in the resolution's height; RAM is 512 MB up to 720p, 1024 MB at
+1080p and 1440p, and 2048 MB at 4K.
 
 | video-rendering tag | `durationSeconds`, `frameRate`, `width`×`height` | RAM |
 |---|---|---|
@@ -94,7 +94,7 @@ throughput above). The video tags end in the resolution's height; RAM is 512 MB 
 | `d1200-f24-480p`, `d1800-f30-480p` | 1200/1800 s, 24/30 fps, 854×480 | 512 MB |
 | `d300-f30-1080p`, `d600-f24-1080p` | 300/600 s, 30/24 fps, 1920×1080 | 1024 MB |
 | `d150-f24-1440p`, `d240-f24-1440p` | 150/240 s, 24 fps, 2560×1440 | 1024 MB |
-| `d60-f24-2160p`, `d90-f24-2160p` | 60/90 s, 24 fps, 3840×2160 | 1024 MB |
+| `d60-f24-2160p`, `d90-f24-2160p` | 60/90 s, 24 fps, 3840×2160 | 2048 MB |
 
 | ai-training tag | `epochs` × `datasetSizeSamples` |
 |---|---|

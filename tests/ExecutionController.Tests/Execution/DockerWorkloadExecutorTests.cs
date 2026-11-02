@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Net;
 using Contracts;
 using Docker.DotNet;
@@ -37,6 +36,8 @@ public class DockerWorkloadExecutorTests
     private const int StartedAfterBootHours = 1;
     private const long BytesPerMegabyte = 1024 * 1024;
     private const int PeakMemoryMb = 640;
+    private const int EnergySampleIntervalSeconds = 5;
+    private const long MicrosecondsPerSecond = 1_000_000;
     private static readonly DateTimeOffset HostBootUtc = new(2026, 10, 7, 6, 0, 0, TimeSpan.Zero);
     private static readonly DateTimeOffset StartedBeforeBootUtc = HostBootUtc.AddHours(StartedBeforeBootHours);
     private static readonly DateTimeOffset StartedAfterBootUtc = HostBootUtc.AddHours(StartedAfterBootHours);
@@ -74,19 +75,16 @@ public class DockerWorkloadExecutorTests
         Assert.Equal(expectedWeight, created!.HostConfig.BlkioWeight);
     }
 
-    /// <summary>A vCPU is a CPU-time quota (docker run --cpus), so it may be a fraction of a CPU.</summary>
+    /// <summary>A vCPU is a CPU-time quota (docker run --cpus), not dedicated cores.</summary>
     [Theory]
-    [InlineData("0.1", 100_000_000L)]
-    [InlineData("0.5", 500_000_000L)]
-    [InlineData("1.5", 1_500_000_000L)]
-    [InlineData("2", 2_000_000_000L)]
-    [InlineData("0.3333333333", 333_333_333L)]
-    public async Task StartAsync_VCpu_SetsThatCpuQuota(string vCpu, long expectedNanoCpus)
+    [InlineData(1, 1_000_000_000L)]
+    [InlineData(2, 2_000_000_000L)]
+    public async Task StartAsync_VCpu_SetsThatCpuQuota(int vCpu, long expectedNanoCpus)
     {
         // Arrange
         CreateContainerParameters? created = null;
         var executor = CreateExecutor(RecordingCreate(parameters => created = parameters));
-        var command = NewStartCommand(Guid.NewGuid()) with { VCpu = decimal.Parse(vCpu, CultureInfo.InvariantCulture) };
+        var command = NewStartCommand(Guid.NewGuid()) with { VCpu = vCpu };
 
         // Act
         await executor.StartAsync(command, CancellationToken.None);
@@ -1060,6 +1058,27 @@ public class DockerWorkloadExecutorTests
         Assert.Equal((StatusCode.Completed, record.FinishedAtUtc), (reported.StatusCode, reported.TimestampUtc));
     }
 
+    /// <summary>R.3: a final status reported again carries the CPU time and energy it was first sent with.</summary>
+    [Fact]
+    public async Task AdoptAsync_CleanedUpWorkloadWithEnergy_ReportsItAgain()
+    {
+        // Arrange
+        using var archive = new TemporaryWorkloadArchive();
+        var record = new WorkloadRecord(
+            Guid.NewGuid(), DateTimeOffset.UtcNow.AddHours(-2), StatusCode.Completed, "Container exited on its own",
+            CpuSeconds: 120.5m, EnergyWh: 0.0833m);
+        await archive.Archive.SaveRecordAsync(record, CancellationToken.None);
+        var executor = CreateExecutor(new FakeContainerOperations(), archive: archive.Archive);
+        var events = RecordEvents(executor);
+
+        // Act
+        await executor.AdoptAsync(NewStartCommand(record.WorkloadId), CancellationToken.None);
+
+        // Assert
+        var reported = Assert.Single(events);
+        Assert.Equal((record.CpuSeconds, record.EnergyWh), (reported.CpuSeconds, reported.EnergyWh));
+    }
+
     /// <summary>R.3: a final status reported again carries the peak memory it was first sent with.</summary>
     [Fact]
     public async Task AdoptAsync_CleanedUpWorkloadWithPeakMemory_ReportsItAgain()
@@ -1542,11 +1561,46 @@ public class DockerWorkloadExecutorTests
         Assert.Equal(PeakMemoryMb, Assert.Single(events, statusChangedEvent => statusChangedEvent.StatusCode == StatusCode.Completed).PeakMemoryMb);
     }
 
+    /// <summary>The Backend API learns the CPU time and energy measured while the workload ran.</summary>
+    [Fact]
+    public async Task StopAsync_MeasuredContainer_ReportsItsCpuTimeAndEnergyWithCompleted()
+    {
+        // Arrange
+        var workloadId = Guid.NewGuid();
+        using var cgroup = new TemporaryCgroupHierarchy();
+        cgroup.WriteCpuUsage(ContainerId, 0);
+        cgroup.WriteHostCpuUsage(0);
+        var timeProvider = new ManualTimeProvider(DateTimeOffset.UtcNow);
+        var energy = CreateEnergyTracker(timeProvider, cgroup.CgroupPath);
+        using (var stopSampling = new CancellationTokenSource())
+        {
+            var sampling = energy.SampleUntilCancelledAsync(workloadId, ContainerId, stopSampling.Token);
+            cgroup.WriteCpuUsage(ContainerId, 30 * MicrosecondsPerSecond);
+            cgroup.WriteHostCpuUsage(60 * MicrosecondsPerSecond);
+            timeProvider.Advance(TimeSpan.FromSeconds(EnergySampleIntervalSeconds));
+            await stopSampling.CancelAsync();
+            await sampling;
+        }
+
+        var containers = new FakeContainerOperations { OnCreate = _ => new CreateContainerResponse { ID = ContainerId } };
+        var executor = CreateExecutor(containers, energy: energy);
+        var events = RecordEvents(executor);
+        await executor.StartAsync(NewStartCommand(workloadId), CancellationToken.None);
+
+        // Act
+        await executor.StopAsync(workloadId, CancellationToken.None);
+
+        // Assert: no RAPL zone, so the energy is unknown.
+        var completed = Assert.Single(events, statusChangedEvent => statusChangedEvent.StatusCode == StatusCode.Completed);
+        Assert.Equal((30.0m, (decimal?)null), (completed.CpuSeconds, completed.EnergyWh));
+    }
+
     private static DockerWorkloadExecutor CreateExecutor(
         FakeContainerOperations containers, int stopGraceSeconds = 10, FakeImageOperations? images = null,
         string? registryUrl = null, string? registryUsername = null, string? registryPassword = null,
         FakeVolumeOperations? volumes = null, ushort? blkioWeight = null, ILogger<DockerWorkloadExecutor>? logger = null,
-        int killedExitReportDelaySeconds = 0, WorkloadArchive? archive = null, string? cgroupPath = null) =>
+        int killedExitReportDelaySeconds = 0, WorkloadArchive? archive = null, string? cgroupPath = null,
+        EnergyTracker? energy = null) =>
         new(containers,
             images ?? new FakeImageOperations(),
             volumes ?? new FakeVolumeOperations(),
@@ -1566,7 +1620,18 @@ public class DockerWorkloadExecutorTests
                 TimeProvider.System,
                 Options.Create(new PeakMemoryTrackerOptions { CgroupPath = cgroupPath ?? Path.Combine(Path.GetTempPath(), $"no-cgroup-{Guid.NewGuid()}") }),
                 NullLogger<PeakMemoryTracker>.Instance),
+            energy ?? CreateEnergyTracker(TimeProvider.System, cgroupPath ?? Path.Combine(Path.GetTempPath(), $"no-cgroup-{Guid.NewGuid()}")),
             logger ?? NullLogger<DockerWorkloadExecutor>.Instance);
+
+    private static EnergyTracker CreateEnergyTracker(TimeProvider timeProvider, string cgroupPath) =>
+        new(timeProvider,
+            Options.Create(new EnergyTrackerOptions
+            {
+                CgroupPath = cgroupPath,
+                RaplPath = Path.Combine(Path.GetTempPath(), $"no-rapl-{Guid.NewGuid()}"),
+                SampleIntervalSeconds = EnergySampleIntervalSeconds,
+            }),
+            NullLogger<EnergyTracker>.Instance);
 
     /// <summary>An archive in a directory that is never created, so it holds nothing.</summary>
     private static WorkloadArchive EmptyArchive() =>

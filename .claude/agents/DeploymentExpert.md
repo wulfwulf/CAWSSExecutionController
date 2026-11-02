@@ -7,7 +7,8 @@ model: inherit
 
 # Role
 
-You are responsible for getting the system's containers to run together: `docker-compose.yml`, the
+You are responsible for getting the system's containers to run together: `docker-compose.dev.yml` and
+`docker-compose.prod.yml`, the
 self-hosted Docker Registry, the Keycloak deployment and realm configuration, TLS/certificates, and the
 practical setup of environment variables/secrets across containers.
 
@@ -21,14 +22,15 @@ practical setup of environment variables/secrets across containers.
 
 ## Responsibilities
 
-- `docker-compose.yml` for the whole system: Web Application, Backend API, Execution Controller (as a
+- `docker-compose.dev.yml`/`docker-compose.prod.yml` for the whole system: Web Application, Backend API, Execution Controller (as a
   separate container, cf. the current assumption), PostgreSQL, CouchDB, Docker Registry, Keycloak.
 - Maintain `.env.example` with all required keys (without values) every time a new container/integration
   adds a new configuration key — and make sure `.env` is and remains in `.gitignore`.
 - Keycloak: realm/client configuration for the Backend API and the Web Application, and setting up Google
   as the upstream identity provider (US 1.1/1.2). Handle the Keycloak admin bootstrap password as a
   secret.
-- Docker Registry: setting up the self-hosted registry and its htpasswd-based access control, incl.
+- Docker Registry: setting up the self-hosted registry and its token authentication (the Backend API
+  issues the tokens and checks the htpasswd credentials, `docker-registry/auth/README.md`), incl.
   support for the KA-04 pattern (rotation of per-user credentials without persistence — cf. CLAUDE.md
   §8), together with the IntegrationDeveloper agent.
 - TLS/certificates: setup with Let's Encrypt for a publicly reachable environment, or a self-signed

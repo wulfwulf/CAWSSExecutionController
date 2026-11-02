@@ -9,9 +9,10 @@ using Microsoft.Extensions.Options;
 namespace ExecutionController.Transport;
 
 /// <summary>
-/// Owns the WebSocket connection, the only link to the Backend API: connects with backoff, relays events,
-/// answers requests and reconnects on disconnect. Also owns the StatusChangedEvent outbox, which outlives each
-/// connection, so events raised while Backend API is unreachable are delivered in order later.
+/// Owns the SignalR connection to the Backend API's hub, the only link to the Backend API: connects with backoff,
+/// relays events, answers requests and reconnects on disconnect, with a new connection each time. Also owns the
+/// StatusChangedEvent outbox, which outlives each connection, so events raised while Backend API is unreachable
+/// are delivered in order later.
 /// </summary>
 public sealed class ExecutionControllerHostedService : BackgroundService
 {
@@ -54,8 +55,8 @@ public sealed class ExecutionControllerHostedService : BackgroundService
         {
             var requestHandler = new ExecutionRequestHandler(
                 _workloadStarter, _executor, _outputStore, _loggerFactory.CreateLogger<ExecutionRequestHandler>());
-            await using var adapter = new WebSocketTransportAdapter(
-                _outbox.Reader, _statusDelivery, requestHandler, _options, _loggerFactory.CreateLogger<WebSocketTransportAdapter>());
+            await using var adapter = new SignalRTransportAdapter(
+                _outbox.Reader, _statusDelivery, requestHandler, _options, _loggerFactory.CreateLogger<SignalRTransportAdapter>());
 
             try
             {
@@ -69,9 +70,9 @@ public sealed class ExecutionControllerHostedService : BackgroundService
             {
                 break;
             }
-            catch (Exception ex)
+            catch (Exception exception)
             {
-                _logger.LogError(ex, "WebSocket connection to Backend API failed; retrying in {Delay}s",
+                _logger.LogError(exception, "Connection to Backend API execution-status hub failed; retrying in {Delay}s",
                     _options.Value.ReconnectDelaySeconds);
             }
 
@@ -82,11 +83,11 @@ public sealed class ExecutionControllerHostedService : BackgroundService
         }
     }
 
-    private void OnStatusChanged(object? sender, StatusChangedEvent e)
+    private void OnStatusChanged(object? sender, StatusChangedEvent statusChangedEvent)
     {
         // Unbounded channel: TryWrite only fails once completed, which this never is.
-        _outbox.Writer.TryWrite(e);
-        _ = LogAsync(e);
+        _outbox.Writer.TryWrite(statusChangedEvent);
+        _ = LogAsync(statusChangedEvent);
     }
 
     private async Task LogAsync(StatusChangedEvent statusChangedEvent)
@@ -103,10 +104,10 @@ public sealed class ExecutionControllerHostedService : BackgroundService
         {
             await _logRepository.WriteAsync(entry, CancellationToken.None);
         }
-        catch (Exception ex)
+        catch (Exception exception)
         {
             // R.2: a CouchDB failure must not escape into the executor's StatusChanged invocation.
-            _logger.LogWarning(ex, "Failed to write status log entry for workload {WorkloadId}", statusChangedEvent.WorkloadId);
+            _logger.LogWarning(exception, "Failed to write status log entry for workload {WorkloadId}", statusChangedEvent.WorkloadId);
         }
     }
 }

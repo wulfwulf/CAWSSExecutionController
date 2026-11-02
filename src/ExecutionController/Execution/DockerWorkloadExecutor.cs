@@ -16,7 +16,8 @@ namespace ExecutionController.Execution;
 /// workload's state unknown, and a failed pause or resume, which leaves the container as it was; both are
 /// thrown so the caller retries. Uses IContainerOperations, the container lifecycle subset of IDockerClient,
 /// IImageOperations to pull workload images and IVolumeOperations for output volumes. A final status
-/// carries the container's peak memory, if <see cref="PeakMemoryTracker"/> could sample it.
+/// carries the container's peak memory, if <see cref="PeakMemoryTracker"/> could sample it, and its CPU time and
+/// energy, if <see cref="EnergyTracker"/> could measure them.
 ///
 /// Containers carry the <see cref="WorkloadContainerLookup.WorkloadIdLabel"/> label, so a workload's
 /// container is found in Docker rather than only in memory: a repeated start adopts it, with the output
@@ -49,6 +50,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
     private readonly ILogger<DockerWorkloadExecutor> _logger;
     private readonly HostBootTime _hostBootTime;
     private readonly PeakMemoryTracker _peakMemory;
+    private readonly EnergyTracker _energy;
     private readonly ConcurrentDictionary<Guid, string> _containerIdsByWorkload = new();
 
     // Null unless the system registry's URL and credentials are all configured.
@@ -70,6 +72,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         IOptions<DockerWorkloadExecutorOptions> options,
         HostBootTime hostBootTime,
         PeakMemoryTracker peakMemory,
+        EnergyTracker energy,
         ILogger<DockerWorkloadExecutor> logger)
     {
         _containers = containers;
@@ -80,6 +83,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         _logger = logger;
         _hostBootTime = hostBootTime;
         _peakMemory = peakMemory;
+        _energy = energy;
         _registryAuth = BuildRegistryAuth(_options);
     }
 
@@ -95,7 +99,9 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         {
             // Its final status was delivered: never started again (R.1), not even an interrupted
             // container, but reported again in case the Backend API lost it (R.3).
-            RaiseTerminal(command.WorkloadId, record.StatusCode, record.StatusText, record.FinishedAtUtc, record.PeakMemoryMb);
+            RaiseTerminal(new StatusChangedEvent(
+                command.WorkloadId, record.StatusCode, record.StatusText, record.FinishedAtUtc,
+                PeakMemoryMb: record.PeakMemoryMb, CpuSeconds: record.CpuSeconds, EnergyWh: record.EnergyWh));
             return new ExecutionHandle(command.WorkloadId, string.Empty);
         }
 
@@ -134,8 +140,8 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
                     Labels = new Dictionary<string, string> { [WorkloadContainerLookup.WorkloadIdLabel] = command.WorkloadId.ToString() },
                     HostConfig = new HostConfig
                     {
-                        // A CPU-time quota (docker run --cpus), which may be a fraction of a CPU.
-                        NanoCPUs = (long)Math.Round(command.VCpu * 1_000_000_000m),
+                        // A CPU-time quota (docker run --cpus), not dedicated cores.
+                        NanoCPUs = command.VCpu * 1_000_000_000L,
                         Memory = command.RamMb * 1024L * 1024L,
                         RestartPolicy = new RestartPolicy { Name = RestartPolicyKind.No },
                         BlkioWeight = _options.BlkioWeight,
@@ -236,12 +242,11 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
                 break;
             case "exited" or "dead":
                 // Reported even if it already was, since the Backend API asks because it missed it.
-                RaiseTerminal(
+                RaiseTerminal(WithMeasurements(NewEvent(
                     workloadId,
                     state.ExitCode == 0 ? StatusCode.Completed : StatusCode.Failed,
                     state.ExitCode == 0 ? "Container exited on its own" : $"Container exited with code {state.ExitCode}",
-                    DockerTimestamp.Parse(state.FinishedAt),
-                    _peakMemory.TakePeakMegabytes(workloadId));
+                    DockerTimestamp.Parse(state.FinishedAt))));
                 break;
             case "created":
                 await StartExistingContainerAsync(workloadId, container.ID, "Container started", cancellationToken);
@@ -321,9 +326,9 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
                 cancellationToken);
             error = progress.Error;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            error = ex.Message;
+            error = exception.Message;
         }
 
         if (error is not null)
@@ -445,7 +450,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
     }
 
     /// <summary>
-    /// Reports Completed/Failed when the container exits on its own, and samples its memory until then. Runs
+    /// Reports Completed/Failed when the container exits on its own, and samples its memory and energy until then. Runs
     /// for the container's lifetime, independent of StartAsync's cancellation token, and never throws (R.2).
     /// A container killed by SIGKILL/SIGTERM is reported only after KilledExitReportDelaySeconds: a host or
     /// daemon shutdown stops this service too, so its exit is then never reported, and adoption starts the
@@ -455,7 +460,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
     {
         try
         {
-            var result = await WaitSamplingPeakMemoryAsync(workloadId, containerId);
+            var result = await WaitSamplingAsync(workloadId, containerId);
             if (result.StatusCode is KilledBySigkillExitCode or KilledBySigtermExitCode)
             {
                 await Task.Delay(TimeSpan.FromSeconds(_options.KilledExitReportDelaySeconds));
@@ -482,11 +487,12 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         }
     }
 
-    private async Task<ContainerWaitResponse> WaitSamplingPeakMemoryAsync(Guid workloadId, string containerId)
+    private async Task<ContainerWaitResponse> WaitSamplingAsync(Guid workloadId, string containerId)
     {
         using var stopSampling = new CancellationTokenSource();
-        // Never throws, so it isn't awaited: the exit is reported without waiting for a sample in flight.
+        // Never throw, so they aren't awaited: the exit is reported without waiting for a sample in flight.
         _ = _peakMemory.SampleUntilCancelledAsync(workloadId, containerId, stopSampling.Token);
+        _ = _energy.SampleUntilCancelledAsync(workloadId, containerId, stopSampling.Token);
         try
         {
             return await _containers.WaitContainerAsync(containerId, CancellationToken.None);
@@ -501,15 +507,27 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
     {
         if (_terminalStatusReported.TryAdd(workloadId, 0))
         {
-            Raise(workloadId, statusCode, statusText, timestampUtc, _peakMemory.TakePeakMegabytes(workloadId));
+            Raise(WithMeasurements(NewEvent(workloadId, statusCode, statusText, timestampUtc)));
         }
     }
 
     /// <summary>Reports a terminal status whether or not one was already reported.</summary>
-    private void RaiseTerminal(Guid workloadId, string statusCode, string statusText, DateTimeOffset? timestampUtc, int? peakMemoryMb)
+    private void RaiseTerminal(StatusChangedEvent finalEvent)
     {
-        _terminalStatusReported[workloadId] = 0;
-        Raise(workloadId, statusCode, statusText, timestampUtc, peakMemoryMb);
+        _terminalStatusReported[finalEvent.WorkloadId] = 0;
+        Raise(finalEvent);
+    }
+
+    /// <summary>Adds the workload's peak memory, CPU time and energy to its final event, and forgets them.</summary>
+    private StatusChangedEvent WithMeasurements(StatusChangedEvent finalEvent)
+    {
+        var energy = _energy.TakeUsage(finalEvent.WorkloadId);
+        return finalEvent with
+        {
+            PeakMemoryMb = _peakMemory.TakePeakMegabytes(finalEvent.WorkloadId),
+            CpuSeconds = energy?.CpuSeconds,
+            EnergyWh = energy?.EnergyWh,
+        };
     }
 
     /// <summary>
@@ -532,7 +550,11 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         }
     }
 
-    private void Raise(Guid workloadId, string statusCode, string statusText, DateTimeOffset? timestampUtc = null, int? peakMemoryMb = null) =>
-        StatusChanged?.Invoke(this, new StatusChangedEvent(
-            workloadId, statusCode, statusText, timestampUtc ?? DateTimeOffset.UtcNow, PeakMemoryMb: peakMemoryMb));
+    private void Raise(Guid workloadId, string statusCode, string statusText) =>
+        Raise(NewEvent(workloadId, statusCode, statusText, timestampUtc: null));
+
+    private void Raise(StatusChangedEvent statusChangedEvent) => StatusChanged?.Invoke(this, statusChangedEvent);
+
+    private static StatusChangedEvent NewEvent(Guid workloadId, string statusCode, string statusText, DateTimeOffset? timestampUtc) =>
+        new(workloadId, statusCode, statusText, timestampUtc ?? DateTimeOffset.UtcNow);
 }

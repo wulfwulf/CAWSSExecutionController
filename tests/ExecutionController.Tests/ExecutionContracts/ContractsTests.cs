@@ -59,10 +59,11 @@ public class ContractsTests
         const string statusText = "paused text";
         const int peakMemoryMb = 700;
         var workloadId = Guid.NewGuid();
-        var statusChangedEvent = new StatusChangedEvent(workloadId, StatusCode.Paused, statusText, Timestamp, 12.5m, peakMemoryMb);
+        var statusChangedEvent = new StatusChangedEvent(workloadId, StatusCode.Paused, statusText, Timestamp, 12.5m, peakMemoryMb, 30.5m, 0.25m);
 
         // Act
-        var (deconstructedWorkloadId, statusCode, deconstructedStatusText, timestampUtc, progressPercent, deconstructedPeakMemoryMb) = statusChangedEvent;
+        var (deconstructedWorkloadId, statusCode, deconstructedStatusText, timestampUtc, progressPercent, deconstructedPeakMemoryMb,
+            cpuSeconds, energyWh) = statusChangedEvent;
 
         // Assert
         Assert.Equal(workloadId, deconstructedWorkloadId);
@@ -71,6 +72,7 @@ public class ContractsTests
         Assert.Equal(Timestamp, timestampUtc);
         Assert.Equal(12.5m, progressPercent);
         Assert.Equal(peakMemoryMb, deconstructedPeakMemoryMb);
+        Assert.Equal((30.5m, 0.25m), (cpuSeconds, energyWh));
     }
 
     [Fact]
@@ -97,6 +99,8 @@ public class ContractsTests
 
         // Assert
         Assert.Null(statusChangedEvent.PeakMemoryMb);
+        Assert.Null(statusChangedEvent.CpuSeconds);
+        Assert.Null(statusChangedEvent.EnergyWh);
     }
 
     [Fact]

@@ -99,6 +99,22 @@ public sealed class WorkloadCleanupTests : IDisposable
         Assert.Equal(peakMemoryMb, (await _archive.Archive.FindRecordAsync(workloadId, CancellationToken.None))!.PeakMemoryMb);
     }
 
+    /// <summary>R.3: a final status reported again carries the CPU time and energy it was first sent with.</summary>
+    [Fact]
+    public async Task CleanUpAsync_FinishedWithEnergy_RecordsIt()
+    {
+        // Arrange
+        var workloadId = AddExitedContainer();
+        var cleanup = CreateCleanup();
+
+        // Act
+        await cleanup.CleanUpAsync(Finished(workloadId) with { CpuSeconds = 120.5m, EnergyWh = 0.0833m }, CancellationToken.None);
+
+        // Assert
+        var record = await _archive.Archive.FindRecordAsync(workloadId, CancellationToken.None);
+        Assert.Equal((120.5m, 0.0833m), (record!.CpuSeconds, record.EnergyWh));
+    }
+
     /// <summary>The logs are only in the container, so it stays until they can be saved.</summary>
     [Fact]
     public async Task CleanUpAsync_LogCannotBeSaved_KeepsTheContainer()
