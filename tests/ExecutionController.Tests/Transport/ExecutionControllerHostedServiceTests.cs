@@ -263,14 +263,14 @@ public sealed class ExecutionControllerHostedServiceTests
             NullLogger<ExecutionWindowScheduler>.Instance);
 
     private static ExecutionControllerHostedService CreateService(
-        FakeWorkloadExecutor executor, string backendWebSocketUrl,
+        FakeWorkloadExecutor executor, string backendHubUrl,
         ILogRepository? logRepository = null, ExecutionWindowScheduler? scheduler = null,
         ILogger<ExecutionControllerHostedService>? logger = null, StatusDelivery? statusDelivery = null) =>
-        CreateService(executor, backendWebSocketUrl, scheduler ?? CreateScheduler(executor, new FakeWorkloadProgressReader()), logRepository, logger,
+        CreateService(executor, backendHubUrl, scheduler ?? CreateScheduler(executor, new FakeWorkloadProgressReader()), logRepository, logger,
             statusDelivery ?? new StatusDelivery());
 
     private static ExecutionControllerHostedService CreateService(
-        FakeWorkloadExecutor executor, string backendWebSocketUrl, ExecutionWindowScheduler scheduler,
+        FakeWorkloadExecutor executor, string backendHubUrl, ExecutionWindowScheduler scheduler,
         ILogRepository? logRepository, ILogger<ExecutionControllerHostedService>? logger, StatusDelivery statusDelivery) =>
         new(executor,
             scheduler,
@@ -279,9 +279,9 @@ public sealed class ExecutionControllerHostedServiceTests
                 new DiskSpaceGuard(Options.Create(new DiskSpaceGuardOptions()), NullLogger<DiskSpaceGuard>.Instance, _ => long.MaxValue)),
             new FakeWorkloadOutputStore(),
             statusDelivery,
-            Options.Create(new WebSocketTransportOptions
+            Options.Create(new SignalRTransportOptions
             {
-                BackendWebSocketUrl = backendWebSocketUrl,
+                BackendHubUrl = backendHubUrl,
                 SharedSecret = "shared-secret",
                 ReconnectDelaySeconds = 0,
             }),
