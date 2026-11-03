@@ -8,7 +8,7 @@ using ExecutionController.Tests.Fakes;
 
 namespace ExecutionController.Tests.Execution;
 
-/// <summary>US 4.7: the output volume's files as a zip, and the container's stdout/stderr.</summary>
+/// <summary>US 4.2: the output volume's files as a zip, and the container's stdout/stderr.</summary>
 public sealed class DockerWorkloadOutputStoreTests : IDisposable
 {
     private const string ResultFile = "result.txt";
@@ -143,7 +143,7 @@ public sealed class DockerWorkloadOutputStoreTests : IDisposable
         Assert.Null(writer);
     }
 
-    /// <summary>US 4.7.3</summary>
+    /// <summary>US 4.2.3</summary>
     [Fact]
     public async Task FindLogsAsync_Container_WritesItsLogs()
     {

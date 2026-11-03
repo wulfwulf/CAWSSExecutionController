@@ -1,7 +1,7 @@
 # Test workload image
 
 Minimal Docker image to use as a real workload when testing the MVP end-to-end (US 2.1-2.4, P.1,
-R.1). A test fixture, not part of the Execution Controller itself - kept in this repo because it
+R.1, R.7). A test fixture, not part of the Execution Controller itself - kept in this repo because it
 exercises exactly the Execution Controller's checkpoint, pause/resume and progress behaviour. The
 Execution Controller's own Dockerfile only copies `src/`, so this folder never ends up in its image.
 
@@ -16,15 +16,15 @@ Execution Controller's own Dockerfile only copies `src/`, so this folder never e
 - Writes a checkpoint (`checkpoint.json`, the last finished step) to its output volume after every
   step, atomically (temporary file + rename), and resumes from it when started again on the same
   volume. The volume is mounted at the workload's `outputPath`, `/data/output` by default; set
-  `OUTPUT_DIR` in a separate tag if you create the workload with another `outputPath`. This is what exercises R.1
-  ("stopping/resuming must never change or corrupt the workload's output or persistent data") -
-  pause/resume via `docker pause`/`unpause` needs no handling from the workload itself (cgroup
-  freezer), but a real stop+restart does, and this proves it round-trips.
+  `OUTPUT_DIR` in a separate tag if you create the workload with another `outputPath`. This is what exercises R.7
+  ("continue from the latest checkpoint when the system restarts it after an interruption") -
+  pause/resume via `docker pause`/`unpause` (R.1) needs no handling from the workload itself (cgroup
+  freezer), but an interruption and restart does, and this proves it round-trips.
 - After every step it prints `CAWSS_PROGRESS=<0-100>` on stdout - the platform's progress
   convention (backend-api `contracts.md`). If the workload runs past its last planned window, the
   Execution Controller keeps it running and reports this progress, and Backend API re-estimates the
   finish time from it.
-- When all steps are done it writes `result.txt` to the volume, so the output download (US 4.7) has
+- When all steps are done it writes `result.txt` to the volume, so the output download (US 4.2) has
   a result next to the checkpoint.
 - Handles SIGTERM (what `StopAsync` sends before the grace-period SIGKILL) by finishing the
   current step's checkpoint write and exiting cleanly instead of being killed mid-write.
@@ -58,7 +58,7 @@ In the "Create Workload" popup on `MonitorPage`, fill in:
 - **Docker image**: pick `<your-namespace>/test-workload:latest` in the image picker (it adds the
   registry host, `VITE_DOCKER_REGISTRY_PUBLIC_URL`)
 - **vCPU / RAM**: 1 vCPU and a small RAM value are enough - the image does no real CPU/memory work, it
-  just sleeps and writes a tiny file. P.3 allows at most 2 vCPU and 2 GB per workload.
+  just sleeps and writes a tiny file. P.5 allows at most 2 vCPU and 2 GB per workload.
 - **workloadType**: `ai-training` or `video-rendering` - either is fine, the image doesn't behave
   differently per type, only the Estimator's size does.
 - **The type's fields**: required (CLAUDE.md §7), e.g. epochs 1 and dataset size 1 for `ai-training`.

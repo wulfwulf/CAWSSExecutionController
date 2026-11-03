@@ -10,13 +10,13 @@ log = logging.getLogger("test-workload")
 
 TOTAL_STEPS = int(os.environ.get("TOTAL_STEPS", "60"))
 STEP_SECONDS = float(os.environ.get("STEP_SECONDS", "2"))
-# The workload's output volume (US 4.7); /data/output unless the workload was created with another outputPath.
+# The workload's output volume (US 4.2); /data/output unless the workload was created with another outputPath.
 OUTPUT_DIR = os.environ.get("OUTPUT_DIR", "/data/output")
 CHECKPOINT_PATH = os.path.join(OUTPUT_DIR, "checkpoint.json")
 RESULT_PATH = os.path.join(OUTPUT_DIR, "result.txt")
 
 # Docker pause/resume freezes the process, so only SIGTERM (StopAsync) needs handling, so the last
-# checkpoint can be verified as consistent (R.1).
+# checkpoint can be verified as consistent (R.7).
 _shutdown = False
 
 
