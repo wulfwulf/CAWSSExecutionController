@@ -3,7 +3,7 @@ namespace ExecutionController.Execution;
 /// <summary>Writes content to a destination stream.</summary>
 public delegate Task ContentWriter(Stream destination, CancellationToken cancellationToken);
 
-/// <summary>What a workload leaves behind (US 4.7): the files in its output volume, and its container's
+/// <summary>What a workload leaves behind (US 4.2): the files in its output volume, and its container's
 /// stdout/stderr, which are never part of the volume.</summary>
 public interface IWorkloadOutputStore
 {

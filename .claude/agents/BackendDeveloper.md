@@ -62,7 +62,7 @@ In addition:
   `IWorkloadUpdateNotifier` after `SaveChangesAsync`.
 - Data access: PostgreSQL (System Database) for system data (Entity Framework Core is allowed as an
   abstraction). Workloads have no database of their own: their output volumes and logs are owned by the
-  Execution Controller, and the Backend API reaches them only through its SignalR connection (US 4.7).
+  Execution Controller, and the Backend API reaches them only through its SignalR connection (US 4.2).
 - Integration with Keycloak (OIDC) for authentication/authorization — enforce SE.1 (own workloads only)
   and SE.2 (authentication required) on all endpoints, not just in the UI.
 - Unit tests of your own code where it is trivial (full test coverage is the BackendSoftwareTester

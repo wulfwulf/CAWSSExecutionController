@@ -478,7 +478,7 @@ public class DockerWorkloadExecutorTests
         Assert.Null(Assert.Single(events, statusChangedEvent => statusChangedEvent.StatusCode == StatusCode.Completed).PeakMemoryMb);
     }
 
-    /// <summary>US 4.7: the output volume is named after the workload and labelled with its id.</summary>
+    /// <summary>US 4.2: the output volume is named after the workload and labelled with its id.</summary>
     [Fact]
     public async Task StartAsync_Workload_CreatesItsLabelledOutputVolume()
     {
@@ -496,7 +496,7 @@ public class DockerWorkloadExecutorTests
         Assert.Equal(workloadId.ToString(), created.Labels[WorkloadContainerLookup.WorkloadIdLabel]);
     }
 
-    /// <summary>US 4.7: the volume is mounted where the workload's program already writes its output.</summary>
+    /// <summary>US 4.2: the volume is mounted where the workload's program already writes its output.</summary>
     [Fact]
     public async Task StartAsync_OutputPathGiven_MountsTheOutputVolumeThere()
     {
@@ -672,7 +672,7 @@ public class DockerWorkloadExecutorTests
         Assert.Equal(0, containers.CreateCount);
     }
 
-    /// <summary>US 4.7: an adopted container already has the output volume it was created with.</summary>
+    /// <summary>US 4.2: an adopted container already has the output volume it was created with.</summary>
     [Fact]
     public async Task StartAsync_ContainerFromBeforeARestart_CreatesNoOutputVolume()
     {

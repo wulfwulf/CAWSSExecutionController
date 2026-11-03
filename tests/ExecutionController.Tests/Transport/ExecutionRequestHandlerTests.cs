@@ -29,7 +29,7 @@ public sealed class ExecutionRequestHandlerTests
         Assert.Equal([workloadId], sut.Executor.StartCalls.Select(command => command.WorkloadId));
     }
 
-    /// <summary>R.2: no container is created once the output volumes' disk is nearly full.</summary>
+    /// <summary>R.5: no container is created once the output volumes' disk is nearly full.</summary>
     [Fact]
     public async Task HandleAsync_StartWithTooLittleFreeDiskSpace_RepliesInsufficientStorageWithoutStarting()
     {
@@ -142,7 +142,7 @@ public sealed class ExecutionRequestHandlerTests
         Assert.Empty(sut.Executor.StopCalls);
     }
 
-    /// <summary>US 4.7: "not-found" whether nothing is stored yet or any more; the Backend API tells these apart.</summary>
+    /// <summary>US 4.2: "not-found" whether nothing is stored yet or any more; the Backend API tells these apart.</summary>
     [Theory]
     [InlineData(ExecutionMessageType.Output)]
     [InlineData(ExecutionMessageType.Logs)]

@@ -28,7 +28,7 @@ BATCH_SIZE = int(os.environ.get("BATCH_SIZE", "64"))
 LEARNING_RATE = float(os.environ.get("LEARNING_RATE", "0.01"))
 CHECKPOINT_EVERY_SECONDS = float(os.environ.get("CHECKPOINT_EVERY_SECONDS", "60"))
 SEED = int(os.environ.get("SEED", "42"))
-# The workload's output volume (US 4.7); /data/output unless the workload was created with another outputPath.
+# The workload's output volume (US 4.2); /data/output unless the workload was created with another outputPath.
 OUTPUT_DIR = os.environ.get("OUTPUT_DIR", "/data/output")
 CHECKPOINT_PATH = os.path.join(OUTPUT_DIR, "checkpoint", "checkpoint.pt")
 MODEL_PATH = os.path.join(OUTPUT_DIR, "model.pt")
