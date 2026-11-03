@@ -31,7 +31,7 @@ public sealed class SignalRTransportAdapter : IAsyncDisposable
         ChannelReader<StatusChangedEvent> outbox,
         StatusDelivery statusDelivery,
         ExecutionRequestHandler requestHandler,
-        IOptions<WebSocketTransportOptions> options,
+        IOptions<SignalRTransportOptions> options,
         ILogger<SignalRTransportAdapter> logger)
     {
         _outbox = outbox;
@@ -39,7 +39,7 @@ public sealed class SignalRTransportAdapter : IAsyncDisposable
         _requestHandler = requestHandler;
         _logger = logger;
         _connection = new HubConnectionBuilder()
-            .WithUrl(options.Value.BackendWebSocketUrl, connectionOptions =>
+            .WithUrl(options.Value.BackendHubUrl, connectionOptions =>
             {
                 // One WebSocket connection, as without SignalR: no negotiate request, no fallback transport.
                 connectionOptions.Transports = HttpTransportType.WebSockets;

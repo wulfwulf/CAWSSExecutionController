@@ -466,7 +466,7 @@ public sealed class SignalRTransportAdapterTests
         new(outbox.Reader,
             statusDelivery ?? new StatusDelivery(),
             CreateRequestHandler(executor ?? new FakeWorkloadExecutor(), outputStore ?? new FakeWorkloadOutputStore()),
-            Options.Create(new WebSocketTransportOptions { BackendWebSocketUrl = hubUrl, SharedSecret = secret }),
+            Options.Create(new SignalRTransportOptions { BackendHubUrl = hubUrl, SharedSecret = secret }),
             logger ?? NullLogger<SignalRTransportAdapter>.Instance);
 
     private static async Task WaitUntilAsync(Func<bool> condition)

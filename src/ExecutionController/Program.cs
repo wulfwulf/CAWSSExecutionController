@@ -10,12 +10,12 @@ var configuration = builder.Configuration;
 var sharedSecret = configuration["EXECUTION_CONTROLLER_SHARED_SECRET"]
     ?? throw new InvalidOperationException("EXECUTION_CONTROLLER_SHARED_SECRET is required");
 
-builder.Services.Configure<WebSocketTransportOptions>(options =>
+builder.Services.Configure<SignalRTransportOptions>(options =>
 {
-    options.BackendWebSocketUrl = configuration["BACKEND_WEBSOCKET_URL"]
+    options.BackendHubUrl = configuration["BACKEND_WEBSOCKET_URL"]
         ?? throw new InvalidOperationException("BACKEND_WEBSOCKET_URL is required");
     options.SharedSecret = sharedSecret;
-    configuration.GetSection(WebSocketTransportOptions.SectionName).Bind(options);
+    configuration.GetSection(SignalRTransportOptions.SectionName).Bind(options);
 });
 
 builder.Services.Configure<DockerWorkloadExecutorOptions>(options =>
