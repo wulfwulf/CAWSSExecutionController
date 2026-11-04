@@ -1,4 +1,5 @@
 using System.Net;
+using System.Runtime.Versioning;
 using Contracts;
 using Docker.DotNet;
 using Docker.DotNet.Models;
@@ -38,13 +39,16 @@ public class DockerWorkloadExecutorTests
     private const int PeakMemoryMb = 640;
     private const int EnergySampleIntervalSeconds = 5;
     private const long MicrosecondsPerSecond = 1_000_000;
+    private const string NoNetwork = "none";
+    private const string TmpPath = "/tmp";
+    private const UnixFileMode AnyUserReadWriteExecute = (UnixFileMode)0b111_111_111;
     private static readonly DateTimeOffset HostBootUtc = new(2026, 10, 7, 6, 0, 0, TimeSpan.Zero);
     private static readonly DateTimeOffset StartedBeforeBootUtc = HostBootUtc.AddHours(StartedBeforeBootHours);
     private static readonly DateTimeOffset StartedAfterBootUtc = HostBootUtc.AddHours(StartedAfterBootHours);
 
-    /// <summary>Workloads get no database connection and stay on Docker's default network.</summary>
+    /// <summary>Workloads get no database connection or other environment from the system.</summary>
     [Fact]
-    public async Task StartAsync_Workload_GetsNoEnvironmentOrNetworkOfItsOwn()
+    public async Task StartAsync_Workload_GetsNoEnvironment()
     {
         // Arrange
         CreateContainerParameters? created = null;
@@ -55,7 +59,132 @@ public class DockerWorkloadExecutorTests
 
         // Assert
         Assert.Null(created!.Env);
-        Assert.Null(created.HostConfig.NetworkMode);
+    }
+
+    /// <summary>A workload runs untrusted code, so it can't reach the network, the host's services or the internet.</summary>
+    [Fact]
+    public async Task StartAsync_Workload_GetsNoNetwork()
+    {
+        // Arrange
+        CreateContainerParameters? created = null;
+        var executor = CreateExecutor(RecordingCreate(parameters => created = parameters));
+
+        // Act
+        await executor.StartAsync(NewStartCommand(Guid.NewGuid()), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(NoNetwork, created!.HostConfig.NetworkMode);
+    }
+
+    [Fact]
+    public async Task StartAsync_Workload_DropsAllCapabilitiesAndPrivilegeGain()
+    {
+        // Arrange
+        CreateContainerParameters? created = null;
+        var executor = CreateExecutor(RecordingCreate(parameters => created = parameters));
+
+        // Act
+        await executor.StartAsync(NewStartCommand(Guid.NewGuid()), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(["ALL"], created!.HostConfig.CapDrop);
+        Assert.Equal(["no-new-privileges"], created.HostConfig.SecurityOpt);
+    }
+
+    [Theory]
+    [InlineData(null, 512L)]
+    [InlineData(100L, 100L)]
+    public async Task StartAsync_PidsLimit_GivesTheContainerThatLimit(long? configuredLimit, long expectedLimit)
+    {
+        // Arrange
+        CreateContainerParameters? created = null;
+        var executor = CreateExecutor(RecordingCreate(parameters => created = parameters), pidsLimit: configuredLimit);
+
+        // Act
+        await executor.StartAsync(NewStartCommand(Guid.NewGuid()), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(expectedLimit, created!.HostConfig.PidsLimit);
+    }
+
+    /// <summary>The configured user wins over the image's own, which is often root.</summary>
+    [Theory]
+    [InlineData(null, "65534:65534")]
+    [InlineData("1000:1000", "1000:1000")]
+    public async Task StartAsync_User_RunsTheContainerAsThatUser(string? configuredUser, string expectedUser)
+    {
+        // Arrange
+        CreateContainerParameters? created = null;
+        var executor = CreateExecutor(RecordingCreate(parameters => created = parameters), user: configuredUser);
+
+        // Act
+        await executor.StartAsync(NewStartCommand(Guid.NewGuid()), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(expectedUser, created!.User);
+    }
+
+    [Fact]
+    public async Task StartAsync_Workload_MakesTheRootFileSystemReadOnlyWithAWritableTmp()
+    {
+        // Arrange
+        CreateContainerParameters? created = null;
+        var executor = CreateExecutor(RecordingCreate(parameters => created = parameters));
+
+        // Act
+        await executor.StartAsync(NewStartCommand(Guid.NewGuid()), CancellationToken.None);
+
+        // Assert
+        Assert.True(created!.HostConfig.ReadonlyRootfs);
+        Assert.Equal([TmpPath], created.HostConfig.Tmpfs.Keys);
+    }
+
+    /// <summary>Docker refuses two mounts at one path; the output volume is writable there already.</summary>
+    [Fact]
+    public async Task StartAsync_OutputPathIsTmp_MountsNoTmpfs()
+    {
+        // Arrange
+        CreateContainerParameters? created = null;
+        var executor = CreateExecutor(RecordingCreate(parameters => created = parameters));
+
+        // Act
+        await executor.StartAsync(NewStartCommand(Guid.NewGuid(), outputPath: TmpPath), CancellationToken.None);
+
+        // Assert
+        Assert.Null(created!.HostConfig.Tmpfs);
+    }
+
+    /// <summary>Docker creates the volume's directory owned by root, and the workload runs as another user.</summary>
+    [LinuxFact]
+    [SupportedOSPlatform("linux")]
+    public async Task StartAsync_Workload_MakesItsOutputVolumeWritableByAnyUser()
+    {
+        // Arrange
+        var volumes = new FakeVolumeOperations();
+        var executor = CreateExecutor(new FakeContainerOperations(), volumes: volumes);
+
+        // Act
+        await executor.StartAsync(NewStartCommand(Guid.NewGuid()), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(AnyUserReadWriteExecute, File.GetUnixFileMode(volumes.Mountpoint));
+    }
+
+    [Fact]
+    public async Task StartAsync_OutputVolumeNotMounted_ReportsFailedSayingWhatToMount()
+    {
+        // Arrange
+        var volumes = new FakeVolumeOperations { Mountpoint = Path.Combine(Path.GetTempPath(), $"not-mounted-{Guid.NewGuid()}") };
+        var containers = new FakeContainerOperations();
+        var executor = CreateExecutor(containers, volumes: volumes);
+        var events = RecordEvents(executor);
+
+        // Act
+        await executor.StartAsync(NewStartCommand(Guid.NewGuid()), CancellationToken.None);
+
+        // Assert
+        var failed = Assert.Single(events);
+        Assert.Equal((StatusCode.Failed, true, 0), (failed.StatusCode, failed.StatusText!.Contains("read-write"), containers.CreateCount));
     }
 
     /// <summary>R.2: by default a workload's disk I/O yields to the platform's own containers (weight 500).</summary>
@@ -1600,7 +1729,7 @@ public class DockerWorkloadExecutorTests
         string? registryUrl = null, string? registryUsername = null, string? registryPassword = null,
         FakeVolumeOperations? volumes = null, ushort? blkioWeight = null, ILogger<DockerWorkloadExecutor>? logger = null,
         int killedExitReportDelaySeconds = 0, WorkloadArchive? archive = null, string? cgroupPath = null,
-        EnergyTracker? energy = null) =>
+        EnergyTracker? energy = null, long? pidsLimit = null, string? user = null) =>
         new(containers,
             images ?? new FakeImageOperations(),
             volumes ?? new FakeVolumeOperations(),
@@ -1610,6 +1739,8 @@ public class DockerWorkloadExecutorTests
                 StopGraceSeconds = stopGraceSeconds,
                 KilledExitReportDelaySeconds = killedExitReportDelaySeconds,
                 BlkioWeight = blkioWeight ?? new DockerWorkloadExecutorOptions().BlkioWeight,
+                PidsLimit = pidsLimit ?? new DockerWorkloadExecutorOptions().PidsLimit,
+                User = user ?? new DockerWorkloadExecutorOptions().User,
                 RegistryUrl = registryUrl,
                 RegistryUsername = registryUsername,
                 RegistryPassword = registryPassword,

@@ -15,6 +15,12 @@ public sealed class DockerWorkloadExecutorOptions
     /// Docker's default. Lower means a workload's disk I/O yields to the platform's own.</summary>
     public ushort BlkioWeight { get; set; } = 100;
 
+    /// <summary>Most processes and threads a workload container may run, so a fork bomb can't exhaust the host's.</summary>
+    public long PidsLimit { get; set; } = 512;
+
+    /// <summary>The non-root user and group workload containers run as, whatever the image sets.</summary>
+    public string User { get; set; } = "65534:65534";
+
     /// <summary>The system registry as users push to it (DOCKER_REGISTRY_PUBLIC_URL), e.g.
     /// https://host:5443. Images under its host are pulled with the credentials below; others anonymously.</summary>
     public string? RegistryUrl { get; set; }
