@@ -30,6 +30,9 @@ builder.Services.Configure<DockerWorkloadExecutorOptions>(options =>
 // Docker accepts 10-1000, or 0 for its default; anything else would fail every container create.
 builder.Services.AddOptions<DockerWorkloadExecutorOptions>()
     .Validate(options => options.BlkioWeight is 0 or (>= 10 and <= 1000), "DockerWorkloadExecutor:BlkioWeight must be 0 or 10-1000")
+    .Validate(options => options.PidsLimit > 0, "DockerWorkloadExecutor:PidsLimit must be positive")
+    .Validate(options => !string.IsNullOrWhiteSpace(options.User) && options.User.Split(':')[0] is not ("0" or "root"),
+        "DockerWorkloadExecutor:User must be a non-root user")
     .ValidateOnStart();
 
 builder.Services.Configure<DiskSpaceGuardOptions>(options =>

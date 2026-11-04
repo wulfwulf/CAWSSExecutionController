@@ -14,8 +14,9 @@ public sealed class FakeVolumeOperations : IVolumeOperations
 
     public List<VolumesCreateParameters> Creates { get; } = [];
 
-    /// <summary>Mountpoint given to a created volume.</summary>
-    public string Mountpoint { get; set; } = "/var/lib/docker/volumes/fake/_data";
+    /// <summary>Mountpoint given to a created volume: an existing directory, as when the host's volume
+    /// directory is mounted.</summary>
+    public string Mountpoint { get; set; } = Directory.CreateTempSubdirectory("fake-volume").FullName;
 
     public Task<VolumeResponse> CreateAsync(VolumesCreateParameters parameters, CancellationToken cancellationToken = default)
     {
