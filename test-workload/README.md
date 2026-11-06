@@ -1,7 +1,7 @@
 # Test workload image
 
 Minimal Docker image to use as a real workload when testing the MVP end-to-end (US 2.1-2.4, P.1,
-R.1, R.7). A test fixture, not part of the Execution Controller itself - kept in this repo because it
+R.1, R.6). A test fixture, not part of the Execution Controller itself - kept in this repo because it
 exercises exactly the Execution Controller's checkpoint, pause/resume and progress behaviour. The
 Execution Controller's own Dockerfile only copies `src/`, so this folder never ends up in its image.
 
@@ -16,7 +16,7 @@ Execution Controller's own Dockerfile only copies `src/`, so this folder never e
 - Writes a checkpoint (`checkpoint.json`, the last finished step) to its output volume after every
   step, atomically (temporary file + rename), and resumes from it when started again on the same
   volume. The volume is mounted at the workload's `outputPath`, `/data/output` by default; set
-  `OUTPUT_DIR` in a separate tag if you create the workload with another `outputPath`. This is what exercises R.7
+  `OUTPUT_DIR` in a separate tag if you create the workload with another `outputPath`. This is what exercises R.6
   ("continue from the latest checkpoint when the system restarts it after an interruption") -
   pause/resume via `docker pause`/`unpause` (R.1) needs no handling from the workload itself (cgroup
   freezer), but an interruption and restart does, and this proves it round-trips.

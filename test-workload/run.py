@@ -16,7 +16,7 @@ CHECKPOINT_PATH = os.path.join(OUTPUT_DIR, "checkpoint.json")
 RESULT_PATH = os.path.join(OUTPUT_DIR, "result.txt")
 
 # Docker pause/resume freezes the process, so only SIGTERM (StopAsync) needs handling, so the last
-# checkpoint can be verified as consistent (R.7).
+# checkpoint can be verified as consistent (R.6).
 _shutdown = False
 
 

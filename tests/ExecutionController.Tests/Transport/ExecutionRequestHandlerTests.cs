@@ -29,7 +29,7 @@ public sealed class ExecutionRequestHandlerTests
         Assert.Equal([workloadId], sut.Executor.StartCalls.Select(command => command.WorkloadId));
     }
 
-    /// <summary>R.5: no container is created once the output volumes' disk is nearly full.</summary>
+    /// <summary>R.4: no container is created once the output volumes' disk is nearly full.</summary>
     [Fact]
     public async Task HandleAsync_StartWithTooLittleFreeDiskSpace_RepliesInsufficientStorageWithoutStarting()
     {

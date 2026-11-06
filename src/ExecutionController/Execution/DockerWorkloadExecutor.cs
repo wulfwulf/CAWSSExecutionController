@@ -105,7 +105,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         if (await _archive.FindRecordAsync(command.WorkloadId, cancellationToken) is { } record)
         {
             // Its final status was delivered: never started again (R.1), not even an interrupted
-            // container, but reported again in case the Backend API lost it (R.3).
+            // container, but reported again in case the Backend API lost it.
             RaiseTerminal(new StatusChangedEvent(
                 command.WorkloadId, record.StatusCode, record.StatusText, record.FinishedAtUtc,
                 PeakMemoryMb: record.PeakMemoryMb, CpuSeconds: record.CpuSeconds, EnergyWh: record.EnergyWh));
