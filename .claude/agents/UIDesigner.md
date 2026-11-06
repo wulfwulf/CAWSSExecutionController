@@ -33,7 +33,7 @@ adopted diagram:
   Also shows the execution plan/expected runtime/price (US 3.1–3.5) and status/progress/warnings
   (US 4.1, 4.3–4.5, 4.9, 4.10, where they are in the MVP or prioritized later). Administrators see all users' workloads
   here (US 2.5), regular users only their own (SE.1).
-- **UserRegisterPage**: the admin whitelists/removes users' Google emails (US 1.1, 1.3).
+- **UserRegisterPage**: the admin whitelists/removes users' Google account emails (US 1.1, 1.3).
 - **ContainerRegistryPage**: shows uploaded docker images from the Docker Registry.
 
 If a user story seems to require a fifth page, it is either because (a) it belongs as an extension of one

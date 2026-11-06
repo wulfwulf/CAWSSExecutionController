@@ -34,8 +34,8 @@ forecast is NOT fetched from here — the Backend API's Scheduler component call
   mitigation. This is not optional: it is exactly what makes it cheap to move the Execution Controller
   into the Backend API later, if the architects decide so.**
 - **Execution Environment**: ensure isolation between workloads (R.2), that the output is kept intact and
-  the status preserved through pausing/resuming (R.1, R.3), and that a workload restarted after an
-  interruption can continue from its latest checkpoint (R.7).
+  the status preserved through pausing/resuming (R.1), and that a workload restarted after an
+  interruption can continue from its latest checkpoint (R.6).
 - **Docker Registry — only fetching the image for execution**: the Execution Controller fetches the
   workload image to be run from the self-hosted registry. Note (cf. CLAUDE.md §4, Level 3): the
   notification about, and validation of, a pushed

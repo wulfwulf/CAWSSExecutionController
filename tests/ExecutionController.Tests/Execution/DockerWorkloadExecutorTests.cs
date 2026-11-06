@@ -866,7 +866,7 @@ public class DockerWorkloadExecutorTests
         Assert.Equal(0, containers.CreateCount);
     }
 
-    /// <summary>R.3: the reported status is the container's actual one.</summary>
+    /// <summary>The reported status is the container's actual one.</summary>
     [Theory]
     [InlineData(RunningState, StatusCode.Running)]
     [InlineData(PausedState, StatusCode.Paused)]
@@ -928,7 +928,7 @@ public class DockerWorkloadExecutorTests
         Assert.Equal(expectedStatusCode, Assert.Single(events).StatusCode);
     }
 
-    /// <summary>R.3: the runtime ends when the container did, not when it was adopted.</summary>
+    /// <summary>The runtime ends when the container did, not when it was adopted.</summary>
     [Fact]
     public async Task AdoptAsync_ExitedContainer_ReportsWhenItFinished()
     {
@@ -1167,7 +1167,7 @@ public class DockerWorkloadExecutorTests
         Assert.Equal(StatusCode.Running, Assert.Single(events).StatusCode);
     }
 
-    /// <summary>R.3: after the cleanup removed its container, a Backend API that missed the final status
+    /// <summary>After the cleanup removed its container, a Backend API that missed the final status
     /// still gets it, with the time the workload finished.</summary>
     [Fact]
     public async Task AdoptAsync_CleanedUpWorkload_ReportsItsRecordedFinalStatus()
@@ -1187,7 +1187,7 @@ public class DockerWorkloadExecutorTests
         Assert.Equal((StatusCode.Completed, record.FinishedAtUtc), (reported.StatusCode, reported.TimestampUtc));
     }
 
-    /// <summary>R.3: a final status reported again carries the CPU time and energy it was first sent with.</summary>
+    /// <summary>A final status reported again carries the CPU time and energy it was first sent with.</summary>
     [Fact]
     public async Task AdoptAsync_CleanedUpWorkloadWithEnergy_ReportsItAgain()
     {
@@ -1208,7 +1208,7 @@ public class DockerWorkloadExecutorTests
         Assert.Equal((record.CpuSeconds, record.EnergyWh), (reported.CpuSeconds, reported.EnergyWh));
     }
 
-    /// <summary>R.3: a final status reported again carries the peak memory it was first sent with.</summary>
+    /// <summary>A final status reported again carries the peak memory it was first sent with.</summary>
     [Fact]
     public async Task AdoptAsync_CleanedUpWorkloadWithPeakMemory_ReportsItAgain()
     {
@@ -1269,7 +1269,7 @@ public class DockerWorkloadExecutorTests
         Assert.Empty(startedIds);
     }
 
-    /// <summary>R.3: the Backend API only adopts a workload it believes is still active, so it missed the
+    /// <summary>The Backend API only adopts a workload it believes is still active, so it missed the
     /// final status and gets it again.</summary>
     [Fact]
     public async Task AdoptAsync_ExitedContainerAlreadyReported_ReportsItAgain()
@@ -1652,7 +1652,7 @@ public class DockerWorkloadExecutorTests
         Assert.Equal(42u, stopParameters!.WaitBeforeKillSeconds);
     }
 
-    /// <summary>R.3: a repeated stop must not report a second terminal status.</summary>
+    /// <summary>A repeated stop must not report a second terminal status.</summary>
     [Fact]
     public async Task StopAsync_CalledTwice_ReportsCompletedOnce()
     {
