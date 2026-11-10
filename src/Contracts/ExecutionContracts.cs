@@ -2,7 +2,7 @@ namespace Contracts;
 
 public sealed record ExecutionWindow(DateTimeOffset StartUtc, DateTimeOffset EndUtc);
 
-/// <param name="OutputPath">Where the workload's output volume is mounted in its container (US 4.7); null
+/// <param name="OutputPath">Where the workload's output volume is mounted in its container (US 4.2); null
 /// means <see cref="OutputVolume.DefaultPath"/>.</param>
 public sealed record StartCommand(
     Guid WorkloadId,

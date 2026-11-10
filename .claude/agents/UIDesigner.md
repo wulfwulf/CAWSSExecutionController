@@ -29,11 +29,11 @@ adopted diagram:
 
 - **LoginPage**: shows the login, redirects to Keycloak (OIDC/Google). US 1.2.
 - **MonitorPage**: shows active workloads AND contains the popup form for specifying a new workload
-  (deadline, resources, docker image, workloadType, the type's required fields) — US 2.1–2.4, S.2.
-  Also shows the execution plan/expected runtime/price (US 3.1–3.4) and status/progress/warnings
-  (US 4.1–4.6, where they are in the MVP or prioritized later). Administrators see all users' workloads
-  here (US 5.1), regular users only their own (SE.1).
-- **UserRegisterPage**: the admin whitelists/removes users' Google emails (US 1.1, 1.3).
+  (deadline, resources, docker image, workloadType, the type's required fields) — US 2.1–2.4, 2.9.
+  Also shows the execution plan/expected runtime/price (US 3.1–3.5) and status/progress/warnings
+  (US 4.1, 4.3–4.5, 4.9, 4.10, where they are in the MVP or prioritized later). Administrators see all users' workloads
+  here (US 2.5), regular users only their own (SE.1).
+- **UserRegisterPage**: the admin whitelists/removes users' Google account emails (US 1.1, 1.3).
 - **ContainerRegistryPage**: shows uploaded docker images from the Docker Registry.
 
 If a user story seems to require a fifth page, it is either because (a) it belongs as an extension of one
@@ -49,7 +49,7 @@ assume a new page yourself.
   changes on the Monitor page, cf. the Technical Analysis §2.1.3 — up to 15 workloads across 5 users must
   be able to update continuously).
 - Make sure error and warning scenarios from the Acceptance Test Specification have a visible,
-  user-friendly representation (e.g. US 2.8 "Warning about an unrealistic deadline", US 4.4 "Warning about
+  user-friendly representation (e.g. US 2.8 "Warning about an unrealistic deadline", US 4.5 "Warning about
   a delay").
 - Document the design in `web-application/docs/design-notes.md` with a component tree and short descriptions — not
   pixel-perfect mockups, but enough for FrontendDeveloper to implement without guessing the structure.

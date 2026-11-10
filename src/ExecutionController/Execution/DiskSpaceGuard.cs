@@ -8,7 +8,7 @@ namespace ExecutionController.Execution;
 public sealed record DiskSpaceRefusal(bool FreeSpaceUnknown, string Detail);
 
 /// <summary>
-/// Refuses new workloads when the file system holding the output volumes runs low, so one workload's
+/// Refuses new workloads when the file system holding the output volumes runs low (R.4), so one workload's
 /// output can't fill the disk the platform runs on (R.2). Running workloads are not affected. A workload
 /// only starts when the free space is known: a failed read is retried ReadAttempts times, with a delay
 /// doubling from ReadRetryDelayMilliseconds, and then the start is refused too.

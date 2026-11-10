@@ -25,7 +25,7 @@ public sealed class WorkloadStarterTests
         Assert.Equal([command], sut.Executor.StartCalls);
     }
 
-    /// <summary>R.2: no container is created once the output volumes' disk is nearly full.</summary>
+    /// <summary>R.4: no container is created once the output volumes' disk is nearly full.</summary>
     [Fact]
     public async Task StartAsync_TooLittleDiskSpace_RefusesWithoutStarting()
     {

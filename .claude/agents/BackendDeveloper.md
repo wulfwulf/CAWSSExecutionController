@@ -31,7 +31,7 @@ EnergyForecast component has been dropped — see CLAUDE.md §2/§3's decision l
 
 - **Login**: handles the login flow, fetches/validates the JWT from Keycloak, and logs rejected logins
   (403 from the whitelist) to Log.
-- **User**: registers/removes users, manages the whitelist of Google emails (US 1.1, 1.3), and logs first
+- **User**: registers/removes users, manages the whitelist of Google account emails (US 1.1, 1.3), and logs first
   logins and administrative actions (whitelist changes, registry credentials) to Log as audit.
 - **Workload**: handles workload requests (creation, status, control — US 2.x, 4.x) and orchestrates them:
   requests an estimate from the Estimator and a plan from the Scheduler, and sends the `StartCommand` to the
@@ -62,7 +62,7 @@ In addition:
   `IWorkloadUpdateNotifier` after `SaveChangesAsync`.
 - Data access: PostgreSQL (System Database) for system data (Entity Framework Core is allowed as an
   abstraction). Workloads have no database of their own: their output volumes and logs are owned by the
-  Execution Controller, and the Backend API reaches them only through its SignalR connection (US 4.7).
+  Execution Controller, and the Backend API reaches them only through its SignalR connection (US 4.2).
 - Integration with Keycloak (OIDC) for authentication/authorization — enforce SE.1 (own workloads only)
   and SE.2 (authentication required) on all endpoints, not just in the UI.
 - Unit tests of your own code where it is trivial (full test coverage is the BackendSoftwareTester

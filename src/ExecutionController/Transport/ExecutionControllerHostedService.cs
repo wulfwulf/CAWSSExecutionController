@@ -19,7 +19,7 @@ public sealed class ExecutionControllerHostedService : BackgroundService
     private readonly IWorkloadExecutor _executor;
     private readonly WorkloadStarter _workloadStarter;
     private readonly IWorkloadOutputStore _outputStore;
-    private readonly IOptions<WebSocketTransportOptions> _options;
+    private readonly IOptions<SignalRTransportOptions> _options;
     private readonly StatusDelivery _statusDelivery;
     private readonly ILogRepository _logRepository;
     private readonly ILoggerFactory _loggerFactory;
@@ -32,7 +32,7 @@ public sealed class ExecutionControllerHostedService : BackgroundService
         WorkloadStarter workloadStarter,
         IWorkloadOutputStore outputStore,
         StatusDelivery statusDelivery,
-        IOptions<WebSocketTransportOptions> options,
+        IOptions<SignalRTransportOptions> options,
         ILogRepository logRepository,
         ILoggerFactory loggerFactory,
         ILogger<ExecutionControllerHostedService> logger)

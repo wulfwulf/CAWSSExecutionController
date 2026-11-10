@@ -32,7 +32,7 @@ MAX_BITRATE = os.environ.get("MAX_BITRATE", "auto")
 if MAX_BITRATE == "auto":
     MAX_BITRATE = f"{round(2000 * WIDTH * HEIGHT / (1280 * 720))}k"
 SEGMENT_SECONDS = int(os.environ.get("SEGMENT_SECONDS", "10"))
-# The workload's output volume (US 4.7); /data/output unless the workload was created with another outputPath.
+# The workload's output volume (US 4.2); /data/output unless the workload was created with another outputPath.
 OUTPUT_DIR = os.environ.get("OUTPUT_DIR", "/data/output")
 SEGMENT_DIR = os.path.join(OUTPUT_DIR, "segments")
 RESULT_PATH = os.path.join(OUTPUT_DIR, "result.json")

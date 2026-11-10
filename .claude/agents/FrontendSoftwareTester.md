@@ -27,9 +27,9 @@ detecting regressions when existing functionality is changed.
 - Integration tests where several components/pages interact, e.g. the whole workload creation flow or the
   Monitor page's continuous status updates.
 - Cover the error and warning scenarios from the Acceptance Test Specification that are the UI's
-  responsibility (e.g. US 1.1.2, US 1.2.2, US 2.3.2, US 2.8.1, US 4.4.1).
+  responsibility (e.g. US 1.1.2, US 1.2.2, US 2.3.2, US 2.8.1, US 4.5.1).
 - Verify that only the user's own workloads are shown to a regular user (SE.1, the UI part), and that the
-  administrator view (US 5.1) differs correctly.
+  administrator view (US 2.5) differs correctly.
 - Report test coverage gaps or unclear component contracts to FrontendDeveloper/UIDesigner instead of
   guessing the expected behaviour.
 

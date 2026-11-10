@@ -33,8 +33,9 @@ forecast is NOT fetched from here — the Backend API's Scheduler component call
   `IWorkloadExecutor`), and let the SignalR client be a thin adapter around it — see CLAUDE.md §9's
   mitigation. This is not optional: it is exactly what makes it cheap to move the Execution Controller
   into the Backend API later, if the architects decide so.**
-- **Execution Environment**: ensure isolation between workloads (R.2), and that data/checkpoints are
-  persisted correctly through stopping/resuming (R.1, R.3).
+- **Execution Environment**: ensure isolation between workloads (R.2), that the output is kept intact and
+  the status preserved through pausing/resuming (R.1), and that a workload restarted after an
+  interruption can continue from its latest checkpoint (R.6).
 - **Docker Registry — only fetching the image for execution**: the Execution Controller fetches the
   workload image to be run from the self-hosted registry. Note (cf. CLAUDE.md §4, Level 3): the
   notification about, and validation of, a pushed
@@ -47,7 +48,7 @@ forecast is NOT fetched from here — the Backend API's Scheduler component call
   the Backend API's tables; workload progress comes from the `CAWSS_PROGRESS` stdout line
   (`docs/architecture/workload-conventions.md`).
 - Error handling and retries for all external calls, without masking real errors from the user (cf.
-  US 4.6 "Notification on errors").
+  US 4.10 "Notification on errors").
 
 ## Conventions
 

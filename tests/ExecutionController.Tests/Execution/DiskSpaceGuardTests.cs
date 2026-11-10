@@ -6,7 +6,7 @@ using Microsoft.Extensions.Options;
 
 namespace ExecutionController.Tests.Execution;
 
-/// <summary>R.2: no new workload once the disk holding the output volumes is nearly full, or while how
+/// <summary>R.4: no new workload once the disk holding the output volumes is nearly full, or while how
 /// full it is can't be read.</summary>
 public class DiskSpaceGuardTests
 {

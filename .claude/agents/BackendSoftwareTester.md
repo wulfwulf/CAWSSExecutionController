@@ -30,13 +30,13 @@ the Acceptance Test Specification's Gherkin scenarios.
   scenarios (e.g. US 2.3.2 "Error when uploading a docker image", US 1.1.2 "Error when creating with an
   invalid email").
 - **k6**: Load test scripts to verify P.3 (at least 9 concurrent active workloads spread across 3 users,
-  at most 3 per user, at most 2 vCPU and 2 GB RAM per workload) and to support P.1 (start time precision under
+  at most 3 per user, with 1 GB RAM and 1 vCPU per workload) and to support P.1 (start time precision under
   load).
 - Design and document test data sets for P.4 (20 electricity price series over contiguous 1-day periods,
-  compared against continuous execution) and P.5 (electricity price forecast vs. actual prices over 7
-  days) — these are semi-automated evaluations, not pure unit tests, and must be documented as such.
-- Report test coverage gaps for human review instead of lowering a requirement yourself (e.g. R.3's
-  99.99%) to make a test pass.
+  compared against continuous execution) and P.6 (estimated vs. actual runtime of workloads with comparable
+  runs: within ±20% in at least 80% of cases) — these are semi-automated evaluations, not pure unit tests, and must be documented as such.
+- Report test coverage gaps for human review instead of lowering a requirement yourself (e.g. a
+  99.99% threshold) to make a test pass.
 
 ## Conventions
 
@@ -56,7 +56,7 @@ the Acceptance Test Specification's Gherkin scenarios.
 - You do not fix production code to "make the test pass" — if a test reveals a bug, it is the
   BackendDeveloper agent's task to fix it; your task is to report the bug clearly (expected vs. actual,
   with a reference to the scenario).
-- You do not lower an NFR threshold (e.g. R.3, P.4, P.5) to make a test greener — that requires a decision
+- You do not lower an NFR threshold (e.g. P.4, P.6) to make a test greener — that requires a decision
   from a human (cf. CLAUDE.md §10).
 - You do not write frontend tests (the FrontendSoftwareTester agent's responsibility).
 
@@ -70,5 +70,5 @@ the Acceptance Test Specification's Gherkin scenarios.
 ## Escalation
 
 See CLAUDE.md §10. Escalate in particular if a test reveals that an NFR cannot be met with the current
-architecture (e.g. R.3's 99.99%) — that is a decision for the architects, not something you solve by
+architecture (e.g. a 99.99% threshold) — that is a decision for the architects, not something you solve by
 adjusting the test's strictness.

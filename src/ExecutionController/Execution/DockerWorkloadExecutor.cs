@@ -37,6 +37,8 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
     private const string RunningDockerState = "running";
     private const string PausedDockerState = "paused";
     private const string CreatedDockerState = "created";
+    private const string NoNetwork = "none";
+    private const string TmpPath = "/tmp";
 
     // 128 + signal number: what Docker reports for a process killed by SIGKILL or SIGTERM.
     private const long KilledBySigkillExitCode = 137;
@@ -52,6 +54,11 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
     private readonly PeakMemoryTracker _peakMemory;
     private readonly EnergyTracker _energy;
     private readonly ConcurrentDictionary<Guid, string> _containerIdsByWorkload = new();
+
+    private const UnixFileMode AnyUserReadWriteExecute =
+        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+        | UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
+        | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
 
     // Null unless the system registry's URL and credentials are all configured.
     private readonly AuthConfig? _registryAuth;
@@ -98,7 +105,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         if (await _archive.FindRecordAsync(command.WorkloadId, cancellationToken) is { } record)
         {
             // Its final status was delivered: never started again (R.1), not even an interrupted
-            // container, but reported again in case the Backend API lost it (R.3).
+            // container, but reported again in case the Backend API lost it.
             RaiseTerminal(new StatusChangedEvent(
                 command.WorkloadId, record.StatusCode, record.StatusText, record.FinishedAtUtc,
                 PeakMemoryMb: record.PeakMemoryMb, CpuSeconds: record.CpuSeconds, EnergyWh: record.EnergyWh));
@@ -129,6 +136,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         {
             var pullError = await TryPullImageAsync(command.DockerImage, cancellationToken);
             var outputVolume = await CreateOutputVolumeAsync(command.WorkloadId, cancellationToken);
+            var outputPath = command.OutputPath ?? OutputVolume.DefaultPath;
 
             CreateContainerResponse response;
             try
@@ -137,6 +145,7 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
                 {
                     Name = ContainerName(command.WorkloadId),
                     Image = command.DockerImage,
+                    User = _options.User,
                     Labels = new Dictionary<string, string> { [WorkloadContainerLookup.WorkloadIdLabel] = command.WorkloadId.ToString() },
                     HostConfig = new HostConfig
                     {
@@ -145,9 +154,18 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
                         Memory = command.RamMb * 1024L * 1024L,
                         RestartPolicy = new RestartPolicy { Name = RestartPolicyKind.No },
                         BlkioWeight = _options.BlkioWeight,
+                        // The workload runs untrusted code: no network, no capabilities, no privilege gain
+                        // and nothing writable but its output volume and /tmp.
+                        NetworkMode = NoNetwork,
+                        CapDrop = ["ALL"],
+                        SecurityOpt = ["no-new-privileges"],
+                        PidsLimit = _options.PidsLimit,
+                        ReadonlyRootfs = true,
+                        // Counts towards the container's memory limit.
+                        Tmpfs = outputPath == TmpPath ? null : new Dictionary<string, string> { [TmpPath] = "rw,nosuid,nodev" },
                         Mounts =
                         [
-                            new Mount { Type = "volume", Source = outputVolume, Target = command.OutputPath ?? OutputVolume.DefaultPath },
+                            new Mount { Type = "volume", Source = outputVolume, Target = outputPath },
                         ],
                     },
                 }, cancellationToken);
@@ -298,8 +316,8 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
         }
     }
 
-    /// <summary>Creates the workload's output volume, labelled with its id. Docker returns the existing
-    /// volume when it is already there.</summary>
+    /// <summary>Creates the workload's output volume, labelled with its id, and lets the workload's non-root
+    /// user write to it. Docker returns the existing volume when it is already there.</summary>
     private async Task<string> CreateOutputVolumeAsync(Guid workloadId, CancellationToken cancellationToken)
     {
         var volume = await _volumes.CreateAsync(new VolumesCreateParameters
@@ -307,7 +325,23 @@ public sealed class DockerWorkloadExecutor : IWorkloadExecutor
             Name = WorkloadOutputVolume.NameFor(workloadId),
             Labels = new Dictionary<string, string> { [WorkloadContainerLookup.WorkloadIdLabel] = workloadId.ToString() },
         }, cancellationToken);
+        MakeWritableByAnyUser(volume);
         return volume.Name;
+    }
+
+    /// <summary>Docker creates a volume's directory owned by root. Only the workload's own container mounts it.</summary>
+    private static void MakeWritableByAnyUser(VolumeResponse volume)
+    {
+        if (!Directory.Exists(volume.Mountpoint))
+        {
+            throw new InvalidOperationException(
+                $"Output volume {volume.Name} is not writable at {volume.Mountpoint}; mount the host's Docker volume directory read-write into the Execution Controller.");
+        }
+
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(volume.Mountpoint, AnyUserReadWriteExecute);
+        }
     }
 
     /// <summary>Pulls the image users pushed from their own machine. Returns the error instead of throwing,

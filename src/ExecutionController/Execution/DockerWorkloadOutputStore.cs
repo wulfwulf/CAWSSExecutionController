@@ -72,6 +72,13 @@ public sealed class DockerWorkloadOutputStore(
     internal static Task ZipDirectoryAsync(string directory, Stream destination, CancellationToken cancellationToken) =>
         ZipFilesAsync(directory, Directory.EnumerateFiles(directory, "*", OwnFilesOnly), destination, cancellationToken);
 
+    /// <summary>Whether the file the handle opened lies under <paramref name="directory"/>, symlinks resolved. Read
+    /// from /proc, so only checked on Linux, where the Execution Controller runs.</summary>
+    private static bool OpenedInside(string directory, FileStream file) =>
+        !OperatingSystem.IsLinux()
+        || new FileInfo($"/proc/self/fd/{file.SafeFileHandle.DangerousGetHandle()}").LinkTarget is { } openedPath
+        && openedPath.StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)) + "/", StringComparison.Ordinal);
+
     /// <summary>Zips the files with paths relative to <paramref name="directory"/>. A file removed before
     /// it is read, such as a running workload's temporary file, is left out.</summary>
     internal static async Task ZipFilesAsync(
@@ -94,6 +101,12 @@ public sealed class DockerWorkloadOutputStore(
 
             await using (file)
             {
+                // A running workload can swap a listed file, or a directory above it, for a symlink before it is opened.
+                if (!OpenedInside(directory, file))
+                {
+                    continue;
+                }
+
                 // Zip entry names separate directories with '/', whatever the system's separator is.
                 var entryName = Path.GetRelativePath(directory, path).Replace(Path.DirectorySeparatorChar, '/');
                 var entry = archive.CreateEntry(entryName, CompressionLevel.Fastest);

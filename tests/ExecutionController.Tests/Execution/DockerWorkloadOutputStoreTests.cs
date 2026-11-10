@@ -8,7 +8,7 @@ using ExecutionController.Tests.Fakes;
 
 namespace ExecutionController.Tests.Execution;
 
-/// <summary>US 4.7: the output volume's files as a zip, and the container's stdout/stderr.</summary>
+/// <summary>US 4.2: the output volume's files as a zip, and the container's stdout/stderr.</summary>
 public sealed class DockerWorkloadOutputStoreTests : IDisposable
 {
     private const string ResultFile = "result.txt";
@@ -130,6 +130,48 @@ public sealed class DockerWorkloadOutputStoreTests : IDisposable
         Assert.Equal([ResultFile], ReadZip(destination.Written).Keys);
     }
 
+    /// <summary>SE.1: a file listed as a regular file can be a symlink by the time it is opened.</summary>
+    [LinuxFact]
+    public async Task ZipFilesAsync_ListedFileSwappedForSymlink_LeavesItOut()
+    {
+        // Arrange
+        var outsideFile = Path.Combine(CreateDirectory("outside"), "secret.txt");
+        await File.WriteAllTextAsync(outsideFile, "secret");
+        var directory = CreateDirectory("volume");
+        var existing = Path.Combine(directory, ResultFile);
+        await File.WriteAllTextAsync(existing, ResultContent);
+        var swapped = Path.Combine(directory, "swapped.txt");
+        File.CreateSymbolicLink(swapped, outsideFile);
+        var destination = new NonSeekableStream();
+
+        // Act
+        await DockerWorkloadOutputStore.ZipFilesAsync(directory, [swapped, existing], destination, CancellationToken.None);
+
+        // Assert
+        Assert.Equal([ResultFile], ReadZip(destination.Written).Keys);
+    }
+
+    /// <summary>SE.1: a directory above a listed file can be swapped for a symlink before the file is opened.</summary>
+    [LinuxFact]
+    public async Task ZipFilesAsync_DirectoryAboveListedFileSwappedForSymlink_LeavesTheFileOut()
+    {
+        // Arrange
+        var outside = CreateDirectory("outside");
+        await File.WriteAllTextAsync(Path.Combine(outside, CheckpointFile), "secret");
+        var directory = CreateDirectory("volume");
+        var existing = Path.Combine(directory, ResultFile);
+        await File.WriteAllTextAsync(existing, ResultContent);
+        Directory.CreateSymbolicLink(Path.Combine(directory, CheckpointDirectory), outside);
+        var destination = new NonSeekableStream();
+
+        // Act
+        await DockerWorkloadOutputStore.ZipFilesAsync(
+            directory, [Path.Combine(directory, CheckpointDirectory, CheckpointFile), existing], destination, CancellationToken.None);
+
+        // Assert
+        Assert.Equal([ResultFile], ReadZip(destination.Written).Keys);
+    }
+
     [Fact]
     public async Task FindLogsAsync_NoContainer_ReturnsNull()
     {
@@ -143,7 +185,7 @@ public sealed class DockerWorkloadOutputStoreTests : IDisposable
         Assert.Null(writer);
     }
 
-    /// <summary>US 4.7.3</summary>
+    /// <summary>US 4.2.3</summary>
     [Fact]
     public async Task FindLogsAsync_Container_WritesItsLogs()
     {

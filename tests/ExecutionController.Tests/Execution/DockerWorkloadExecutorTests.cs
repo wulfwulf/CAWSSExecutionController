@@ -1,4 +1,5 @@
 using System.Net;
+using System.Runtime.Versioning;
 using Contracts;
 using Docker.DotNet;
 using Docker.DotNet.Models;
@@ -38,13 +39,16 @@ public class DockerWorkloadExecutorTests
     private const int PeakMemoryMb = 640;
     private const int EnergySampleIntervalSeconds = 5;
     private const long MicrosecondsPerSecond = 1_000_000;
+    private const string NoNetwork = "none";
+    private const string TmpPath = "/tmp";
+    private const UnixFileMode AnyUserReadWriteExecute = (UnixFileMode)0b111_111_111;
     private static readonly DateTimeOffset HostBootUtc = new(2026, 10, 7, 6, 0, 0, TimeSpan.Zero);
     private static readonly DateTimeOffset StartedBeforeBootUtc = HostBootUtc.AddHours(StartedBeforeBootHours);
     private static readonly DateTimeOffset StartedAfterBootUtc = HostBootUtc.AddHours(StartedAfterBootHours);
 
-    /// <summary>Workloads get no database connection and stay on Docker's default network.</summary>
+    /// <summary>Workloads get no database connection or other environment from the system.</summary>
     [Fact]
-    public async Task StartAsync_Workload_GetsNoEnvironmentOrNetworkOfItsOwn()
+    public async Task StartAsync_Workload_GetsNoEnvironment()
     {
         // Arrange
         CreateContainerParameters? created = null;
@@ -55,7 +59,132 @@ public class DockerWorkloadExecutorTests
 
         // Assert
         Assert.Null(created!.Env);
-        Assert.Null(created.HostConfig.NetworkMode);
+    }
+
+    /// <summary>A workload runs untrusted code, so it can't reach the network, the host's services or the internet.</summary>
+    [Fact]
+    public async Task StartAsync_Workload_GetsNoNetwork()
+    {
+        // Arrange
+        CreateContainerParameters? created = null;
+        var executor = CreateExecutor(RecordingCreate(parameters => created = parameters));
+
+        // Act
+        await executor.StartAsync(NewStartCommand(Guid.NewGuid()), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(NoNetwork, created!.HostConfig.NetworkMode);
+    }
+
+    [Fact]
+    public async Task StartAsync_Workload_DropsAllCapabilitiesAndPrivilegeGain()
+    {
+        // Arrange
+        CreateContainerParameters? created = null;
+        var executor = CreateExecutor(RecordingCreate(parameters => created = parameters));
+
+        // Act
+        await executor.StartAsync(NewStartCommand(Guid.NewGuid()), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(["ALL"], created!.HostConfig.CapDrop);
+        Assert.Equal(["no-new-privileges"], created.HostConfig.SecurityOpt);
+    }
+
+    [Theory]
+    [InlineData(null, 512L)]
+    [InlineData(100L, 100L)]
+    public async Task StartAsync_PidsLimit_GivesTheContainerThatLimit(long? configuredLimit, long expectedLimit)
+    {
+        // Arrange
+        CreateContainerParameters? created = null;
+        var executor = CreateExecutor(RecordingCreate(parameters => created = parameters), pidsLimit: configuredLimit);
+
+        // Act
+        await executor.StartAsync(NewStartCommand(Guid.NewGuid()), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(expectedLimit, created!.HostConfig.PidsLimit);
+    }
+
+    /// <summary>The configured user wins over the image's own, which is often root.</summary>
+    [Theory]
+    [InlineData(null, "65534:65534")]
+    [InlineData("1000:1000", "1000:1000")]
+    public async Task StartAsync_User_RunsTheContainerAsThatUser(string? configuredUser, string expectedUser)
+    {
+        // Arrange
+        CreateContainerParameters? created = null;
+        var executor = CreateExecutor(RecordingCreate(parameters => created = parameters), user: configuredUser);
+
+        // Act
+        await executor.StartAsync(NewStartCommand(Guid.NewGuid()), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(expectedUser, created!.User);
+    }
+
+    [Fact]
+    public async Task StartAsync_Workload_MakesTheRootFileSystemReadOnlyWithAWritableTmp()
+    {
+        // Arrange
+        CreateContainerParameters? created = null;
+        var executor = CreateExecutor(RecordingCreate(parameters => created = parameters));
+
+        // Act
+        await executor.StartAsync(NewStartCommand(Guid.NewGuid()), CancellationToken.None);
+
+        // Assert
+        Assert.True(created!.HostConfig.ReadonlyRootfs);
+        Assert.Equal([TmpPath], created.HostConfig.Tmpfs.Keys);
+    }
+
+    /// <summary>Docker refuses two mounts at one path; the output volume is writable there already.</summary>
+    [Fact]
+    public async Task StartAsync_OutputPathIsTmp_MountsNoTmpfs()
+    {
+        // Arrange
+        CreateContainerParameters? created = null;
+        var executor = CreateExecutor(RecordingCreate(parameters => created = parameters));
+
+        // Act
+        await executor.StartAsync(NewStartCommand(Guid.NewGuid(), outputPath: TmpPath), CancellationToken.None);
+
+        // Assert
+        Assert.Null(created!.HostConfig.Tmpfs);
+    }
+
+    /// <summary>Docker creates the volume's directory owned by root, and the workload runs as another user.</summary>
+    [LinuxFact]
+    [SupportedOSPlatform("linux")]
+    public async Task StartAsync_Workload_MakesItsOutputVolumeWritableByAnyUser()
+    {
+        // Arrange
+        var volumes = new FakeVolumeOperations();
+        var executor = CreateExecutor(new FakeContainerOperations(), volumes: volumes);
+
+        // Act
+        await executor.StartAsync(NewStartCommand(Guid.NewGuid()), CancellationToken.None);
+
+        // Assert
+        Assert.Equal(AnyUserReadWriteExecute, File.GetUnixFileMode(volumes.Mountpoint));
+    }
+
+    [Fact]
+    public async Task StartAsync_OutputVolumeNotMounted_ReportsFailedSayingWhatToMount()
+    {
+        // Arrange
+        var volumes = new FakeVolumeOperations { Mountpoint = Path.Combine(Path.GetTempPath(), $"not-mounted-{Guid.NewGuid()}") };
+        var containers = new FakeContainerOperations();
+        var executor = CreateExecutor(containers, volumes: volumes);
+        var events = RecordEvents(executor);
+
+        // Act
+        await executor.StartAsync(NewStartCommand(Guid.NewGuid()), CancellationToken.None);
+
+        // Assert
+        var failed = Assert.Single(events);
+        Assert.Equal((StatusCode.Failed, true, 0), (failed.StatusCode, failed.StatusText!.Contains("read-write"), containers.CreateCount));
     }
 
     /// <summary>R.2: by default a workload's disk I/O yields to the platform's own containers (weight 500).</summary>
@@ -478,7 +607,7 @@ public class DockerWorkloadExecutorTests
         Assert.Null(Assert.Single(events, statusChangedEvent => statusChangedEvent.StatusCode == StatusCode.Completed).PeakMemoryMb);
     }
 
-    /// <summary>US 4.7: the output volume is named after the workload and labelled with its id.</summary>
+    /// <summary>US 4.2: the output volume is named after the workload and labelled with its id.</summary>
     [Fact]
     public async Task StartAsync_Workload_CreatesItsLabelledOutputVolume()
     {
@@ -496,7 +625,7 @@ public class DockerWorkloadExecutorTests
         Assert.Equal(workloadId.ToString(), created.Labels[WorkloadContainerLookup.WorkloadIdLabel]);
     }
 
-    /// <summary>US 4.7: the volume is mounted where the workload's program already writes its output.</summary>
+    /// <summary>US 4.2: the volume is mounted where the workload's program already writes its output.</summary>
     [Fact]
     public async Task StartAsync_OutputPathGiven_MountsTheOutputVolumeThere()
     {
@@ -672,7 +801,7 @@ public class DockerWorkloadExecutorTests
         Assert.Equal(0, containers.CreateCount);
     }
 
-    /// <summary>US 4.7: an adopted container already has the output volume it was created with.</summary>
+    /// <summary>US 4.2: an adopted container already has the output volume it was created with.</summary>
     [Fact]
     public async Task StartAsync_ContainerFromBeforeARestart_CreatesNoOutputVolume()
     {
@@ -737,7 +866,7 @@ public class DockerWorkloadExecutorTests
         Assert.Equal(0, containers.CreateCount);
     }
 
-    /// <summary>R.3: the reported status is the container's actual one.</summary>
+    /// <summary>The reported status is the container's actual one.</summary>
     [Theory]
     [InlineData(RunningState, StatusCode.Running)]
     [InlineData(PausedState, StatusCode.Paused)]
@@ -799,7 +928,7 @@ public class DockerWorkloadExecutorTests
         Assert.Equal(expectedStatusCode, Assert.Single(events).StatusCode);
     }
 
-    /// <summary>R.3: the runtime ends when the container did, not when it was adopted.</summary>
+    /// <summary>The runtime ends when the container did, not when it was adopted.</summary>
     [Fact]
     public async Task AdoptAsync_ExitedContainer_ReportsWhenItFinished()
     {
@@ -1038,7 +1167,7 @@ public class DockerWorkloadExecutorTests
         Assert.Equal(StatusCode.Running, Assert.Single(events).StatusCode);
     }
 
-    /// <summary>R.3: after the cleanup removed its container, a Backend API that missed the final status
+    /// <summary>After the cleanup removed its container, a Backend API that missed the final status
     /// still gets it, with the time the workload finished.</summary>
     [Fact]
     public async Task AdoptAsync_CleanedUpWorkload_ReportsItsRecordedFinalStatus()
@@ -1058,7 +1187,7 @@ public class DockerWorkloadExecutorTests
         Assert.Equal((StatusCode.Completed, record.FinishedAtUtc), (reported.StatusCode, reported.TimestampUtc));
     }
 
-    /// <summary>R.3: a final status reported again carries the CPU time and energy it was first sent with.</summary>
+    /// <summary>A final status reported again carries the CPU time and energy it was first sent with.</summary>
     [Fact]
     public async Task AdoptAsync_CleanedUpWorkloadWithEnergy_ReportsItAgain()
     {
@@ -1079,7 +1208,7 @@ public class DockerWorkloadExecutorTests
         Assert.Equal((record.CpuSeconds, record.EnergyWh), (reported.CpuSeconds, reported.EnergyWh));
     }
 
-    /// <summary>R.3: a final status reported again carries the peak memory it was first sent with.</summary>
+    /// <summary>A final status reported again carries the peak memory it was first sent with.</summary>
     [Fact]
     public async Task AdoptAsync_CleanedUpWorkloadWithPeakMemory_ReportsItAgain()
     {
@@ -1140,7 +1269,7 @@ public class DockerWorkloadExecutorTests
         Assert.Empty(startedIds);
     }
 
-    /// <summary>R.3: the Backend API only adopts a workload it believes is still active, so it missed the
+    /// <summary>The Backend API only adopts a workload it believes is still active, so it missed the
     /// final status and gets it again.</summary>
     [Fact]
     public async Task AdoptAsync_ExitedContainerAlreadyReported_ReportsItAgain()
@@ -1523,7 +1652,7 @@ public class DockerWorkloadExecutorTests
         Assert.Equal(42u, stopParameters!.WaitBeforeKillSeconds);
     }
 
-    /// <summary>R.3: a repeated stop must not report a second terminal status.</summary>
+    /// <summary>A repeated stop must not report a second terminal status.</summary>
     [Fact]
     public async Task StopAsync_CalledTwice_ReportsCompletedOnce()
     {
@@ -1600,7 +1729,7 @@ public class DockerWorkloadExecutorTests
         string? registryUrl = null, string? registryUsername = null, string? registryPassword = null,
         FakeVolumeOperations? volumes = null, ushort? blkioWeight = null, ILogger<DockerWorkloadExecutor>? logger = null,
         int killedExitReportDelaySeconds = 0, WorkloadArchive? archive = null, string? cgroupPath = null,
-        EnergyTracker? energy = null) =>
+        EnergyTracker? energy = null, long? pidsLimit = null, string? user = null) =>
         new(containers,
             images ?? new FakeImageOperations(),
             volumes ?? new FakeVolumeOperations(),
@@ -1610,6 +1739,8 @@ public class DockerWorkloadExecutorTests
                 StopGraceSeconds = stopGraceSeconds,
                 KilledExitReportDelaySeconds = killedExitReportDelaySeconds,
                 BlkioWeight = blkioWeight ?? new DockerWorkloadExecutorOptions().BlkioWeight,
+                PidsLimit = pidsLimit ?? new DockerWorkloadExecutorOptions().PidsLimit,
+                User = user ?? new DockerWorkloadExecutorOptions().User,
                 RegistryUrl = registryUrl,
                 RegistryUsername = registryUsername,
                 RegistryPassword = registryPassword,

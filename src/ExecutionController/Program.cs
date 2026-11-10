@@ -10,12 +10,12 @@ var configuration = builder.Configuration;
 var sharedSecret = configuration["EXECUTION_CONTROLLER_SHARED_SECRET"]
     ?? throw new InvalidOperationException("EXECUTION_CONTROLLER_SHARED_SECRET is required");
 
-builder.Services.Configure<WebSocketTransportOptions>(options =>
+builder.Services.Configure<SignalRTransportOptions>(options =>
 {
-    options.BackendWebSocketUrl = configuration["BACKEND_WEBSOCKET_URL"]
+    options.BackendHubUrl = configuration["BACKEND_WEBSOCKET_URL"]
         ?? throw new InvalidOperationException("BACKEND_WEBSOCKET_URL is required");
     options.SharedSecret = sharedSecret;
-    configuration.GetSection(WebSocketTransportOptions.SectionName).Bind(options);
+    configuration.GetSection(SignalRTransportOptions.SectionName).Bind(options);
 });
 
 builder.Services.Configure<DockerWorkloadExecutorOptions>(options =>
@@ -30,6 +30,9 @@ builder.Services.Configure<DockerWorkloadExecutorOptions>(options =>
 // Docker accepts 10-1000, or 0 for its default; anything else would fail every container create.
 builder.Services.AddOptions<DockerWorkloadExecutorOptions>()
     .Validate(options => options.BlkioWeight is 0 or (>= 10 and <= 1000), "DockerWorkloadExecutor:BlkioWeight must be 0 or 10-1000")
+    .Validate(options => options.PidsLimit > 0, "DockerWorkloadExecutor:PidsLimit must be positive")
+    .Validate(options => !string.IsNullOrWhiteSpace(options.User) && options.User.Split(':')[0] is not ("0" or "root"),
+        "DockerWorkloadExecutor:User must be a non-root user")
     .ValidateOnStart();
 
 builder.Services.Configure<DiskSpaceGuardOptions>(options =>

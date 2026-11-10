@@ -65,7 +65,7 @@ public sealed class WorkloadCleanupTests : IDisposable
         Assert.Equal([ContainerId], _containers.Removed);
     }
 
-    /// <summary>R.3: the final status outlives the container, for a Backend API that missed it.</summary>
+    /// <summary>The final status outlives the container, for a Backend API that missed it.</summary>
     [Fact]
     public async Task CleanUpAsync_FailedWorkload_RecordsItsFinalStatus()
     {
@@ -83,7 +83,7 @@ public sealed class WorkloadCleanupTests : IDisposable
             await _archive.Archive.FindRecordAsync(workloadId, CancellationToken.None));
     }
 
-    /// <summary>R.3: a final status reported again carries the peak memory it was first sent with.</summary>
+    /// <summary>A final status reported again carries the peak memory it was first sent with.</summary>
     [Fact]
     public async Task CleanUpAsync_FinishedWithPeakMemory_RecordsIt()
     {
@@ -99,7 +99,7 @@ public sealed class WorkloadCleanupTests : IDisposable
         Assert.Equal(peakMemoryMb, (await _archive.Archive.FindRecordAsync(workloadId, CancellationToken.None))!.PeakMemoryMb);
     }
 
-    /// <summary>R.3: a final status reported again carries the CPU time and energy it was first sent with.</summary>
+    /// <summary>A final status reported again carries the CPU time and energy it was first sent with.</summary>
     [Fact]
     public async Task CleanUpAsync_FinishedWithEnergy_RecordsIt()
     {
